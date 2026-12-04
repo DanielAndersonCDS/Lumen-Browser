@@ -10,7 +10,12 @@ wry = "0.57"
 serde_json = "1"
 dirs = "6"
 sha2 = "0.10"
+ed25519-dalek = { version = "2", default-features = false }
 pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
+
+[target.'cfg(windows)'.dependencies]
+webview2-com = "0.39"
+windows = { version = "0.62", features = ["Win32_System_Com"] }
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"

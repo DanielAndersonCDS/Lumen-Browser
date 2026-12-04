@@ -41,7 +41,7 @@ Right-click a pinned tab to unpin it. Middle-click closes a tab.
 - Background tabs unused for 15 minutes are put to sleep (webview dropped, title and URL kept).
 - While a page is showing, the browser's own UI layer shrinks to just the sidebar, so the page isn't drawn over a second full-window layer.
 - Hidden tabs also ask WebView2 to trim their memory (Windows).
-- No favicons, no extensions, no sync, no telemetry, no update service, no background threads except one 60 s timer.
+- Favicons are just the icon file each site already publishes (no icon service, no extra library); private tabs never show them. No extensions, no sync, no telemetry, no update service, no background threads except one 60 s timer.
 - Release profile: size-optimised, LTO, stripped, panic=abort.
 
 ## Files (in %LOCALAPPDATA%\Lumen)
@@ -51,6 +51,41 @@ Right-click a pinned tab to unpin it. Middle-click closes a tab.
 ## Colors (Settings > Colors)
 
 For people who don't want to touch files: pick a preset (Paper, Ocean, Forest, Rose, Graphite, Neon) or set four colors yourself with the color pickers: accent, background, sidebar, text. Everything else (borders, hover, muted text) is worked out from those. Changes show live. Lumen refuses color combinations that are hard to read (so you can't lock yourself out of the UI), and **Reset colors** goes back to the default. Websites keep their own colors; use Theme for the light/dark preference sites see. The choice is saved in `settings.json` under `colors` (delete that line to reset by hand).
+
+## Site looks: force dark mode and your own site colors
+
+The **◐** button next to the address bar controls how the current site looks. The choice is saved per site (`sites.json`) and applies instantly, no reload:
+
+- **Use my default**: follows Settings > *Force dark mode on websites* (off by default).
+- **Never change this site**: exempts a site from the global dark mode.
+- **Dark (inverts the page)**: turns light pages dark. Images and video keep their colors, and pages that are already dark are detected and left alone.
+- **My colors**: pick a page background, text and link color (or a preset: Night, Sepia, Paper, Terminal, Contrast). *Recolor everything on the page* is the stronger version that also recolors boxes and panels.
+
+Lumen refuses color sets that are hard to read. The button lights up on sites that have a look. Settings > Site looks can **export** all your site looks to `Lumen site looks.json` (to share or back up), **import** one, or reset everything. Imported files are validated and can only contain modes and colors.
+
+Honest limits: dark mode is a color inversion done by the page, not a real dark theme, so some sites look a little off and very heavy pages can scroll slower. Switch such a site to "Never change this site". Only the main page is changed, not embedded frames.
+
+## Tab groups and decks
+
+Right-click a tab: **New group with this tab**, **Move to** an existing group, **Remove from group**, Pin, Close. Groups show in the sidebar as a colored, collapsible folder (click its name to fold it). Right-click a group header to rename it, ungroup it, close its tabs, or:
+
+- **Save as deck**: stores the group's pages under its name and keeps the tabs open.
+- **Stash as deck**: same, then closes the tabs to free memory.
+
+The **Decks** button lists your decks; click one to bring the whole group back (tabs come back asleep, so it costs nothing until you click them). Links opened from a grouped tab join the same group. Private tabs and pinned tabs can't be grouped. Groups are remembered between runs; decks live in `decks.json` (up to 50, 100 tabs each).
+
+## Notes for websites
+
+The **✎** button next to the address bar opens a note for the site you're on (one note per site, up to 5000 characters). Start a line with `[ ]` for a task and `[x]` when it's done. The button lights up when a site has a note, and (if "Show my site notes when I visit" is on in Settings) a reminder appears in the sidebar each time you open that site. The **Notes** button lists every note. Notes live in `notes.json` on your PC only; Erase everything removes them.
+
+## Sharing a color theme
+
+Settings > Colors > **Export theme to a file** writes `Lumen theme - <name>.json` to your Downloads folder. Send it to anyone; they use **Import theme from a file**. A theme file only contains four colors and the light/dark setting, it is checked for readability on import, and it can't run anything.
+
+```
+{ "lumen_theme": 1, "name": "My theme", "mode": "light",
+  "colors": { "accent": "#2563eb", "bg": "#ffffff", "side": "#f5f6f8", "text": "#1f2430" } }
+```
 
 ## Dark mode
 
@@ -93,10 +128,29 @@ Lumen has no built-in password manager. After clearing cookies, sign back in wit
 - **Only http and https.** Typed addresses, restored sessions, history and page navigations are limited to http/https (plus about:blank and blob: for downloads). `file:`, `javascript:`, `data:` and app-launching schemes are refused.
 - **Browser UI is locked down.** It is served from inside the exe with a strict Content-Security-Policy (no network, no external anything), can't be navigated away, and gets no permissions.
 - **Downloads** land in your Downloads folder without overwriting existing files. Executable and script types (.exe, .msi, .bat, .ps1, .js, .lnk ...) are blocked by default; set `allow_risky_downloads` to true in settings.json to allow them. WebView2's SmartScreen stays on.
-- **Pop-ups** are limited to 3 per 10 seconds. MIDI, motion sensors, local-font enumeration and window-management permissions are always denied; camera, microphone, location and notifications keep WebView2's own per-site prompt.
+- **Pop-ups:** a window.open pop-up with a size (what "Sign in with Google" and other OAuth buttons use) opens as a real window so the page that opened it can hear back; plain links open as a tab. Real pop-ups are limited to 3 per 10 seconds. MIDI, motion sensors, local-font enumeration and window-management permissions are always denied; camera, microphone, location and notifications keep WebView2's own per-site prompt.
 - **Plain HTTP pages** turn the address field amber.
 - **Build hardening:** Control Flow Guard and overflow checks on, devtools only in debug builds, four small dependencies, `Cargo.lock` included (run `cargo audit` now and then).
 - **Patches:** the web engine is the Evergreen WebView2 runtime, which Windows updates by itself. Keep Windows Update on.
+
+## Publishing updates (GitHub auto-update)
+
+Lumen can update itself from your GitHub Releases. Only builds **signed with your private key** are ever installed, so a stolen GitHub login or a hacked network can't push code to your users.
+
+One-time setup (on your PC):
+
+```
+pip install cryptography
+python tools/keygen.py
+```
+
+1. That writes `assets/update_pub.key` (public, commit it) and `lumen_update_private.b64` (**private, never commit or share**; it is already in `.gitignore`). Back the private key up in a password manager. If you lose it, installed copies can never be updated; if it leaks, anyone can push code to your users.
+2. Create the GitHub repo. In `src/update.rs` set `DEFAULT_REPO` to `"your-user/your-repo"` (for testing you can use `"update_repo"` in `settings.json` instead).
+3. In the repo: Settings > Secrets and variables > Actions > New secret named `LUMEN_SIGNING_KEY`, value = the text inside `lumen_update_private.b64`.
+4. Push the project. To release: raise `version` in `Cargo.toml` (e.g. `0.2.0`), commit, then `git tag v0.2.0` and `git push --tags`. The workflow in `.github/workflows/release.yml` builds, signs and publishes `lumen.exe` and `lumen.exe.sig` to a Release.
+5. Your very first copy for users must be built **after** step 1 and 2 (it carries your public key and repo). Give people that `lumen.exe`; put it somewhere writable like `%LOCALAPPDATA%\Programs\Lumen\` (not Program Files).
+
+What users get: a few seconds after start, then every 6 hours, Lumen asks GitHub for the latest release (nothing else is sent). If it is newer it downloads the exe, checks the signature, and keeps it ready. The sidebar shows **Restart now / Later**, and otherwise the update is installed the next time Lumen starts. Settings > Updates has a manual check and an off switch. The signature covers the version and the file's hash, so an old build can't be replayed as a new one. The previous exe is kept as `lumen.old` until the next launch; if a bad release ever fails to start, rename `lumen.old` back to `lumen.exe`. It relies on `curl.exe`, which ships with Windows 10 and 11.
 
 ## Measuring performance honestly
 
@@ -104,8 +158,14 @@ Lumen has no built-in password manager. After clearing cookies, sign back in wit
 - Benchmarks (Speedometer etc.): use the same power mode (plugged in, "Best performance"), close other apps, let the PC cool, run 3 to 5 times and compare the median. A swing from 17 to 30 usually means CPU throttling or background load, not the browser.
 - If a benchmark page reports a JS heap limit near 256 MB, memory saver mode is on.
 
+## If a sign-in still misbehaves
+
+- Turn off the ad blocker in Settings (it hooks script and request loading and can interfere with login widgets).
+- Sites that use a full-page redirect to Google should work like any browser. Google can refuse sign-in to Google's own pages from "embedded" browsers; if you see a "this browser may not be secure" message, that is Google's policy, not a Lumen bug.
+- Tell me what you see (blank pop-up, endless spinner, error page) and on which site.
+
 ## Known limits
 
-- The ad/tracker blocker (opt-in) is script-level (it intercepts fetch, XHR, beacons and script/img/iframe sources against a host list, plus a little cosmetic CSS). It is not network-level, so some scripts that run before it will get through. A real WebView2 request filter is the next step.
+- The ad/tracker blocker (opt-in) blocks about a hundred well-known ad, analytics and tracking servers at the network level, so blocked requests never load and nothing runs inside your pages. It can't block ads served from the same site as the content (for example video ads on YouTube), and it only hides a few common empty ad boxes. The list is `assets/hosts.txt`; add domains and rebuild.
 - Web pages keep their own fonts; JetBrains Mono is the browser's UI font.
 - No tab drag-reordering yet.

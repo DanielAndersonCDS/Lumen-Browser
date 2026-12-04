@@ -3,11 +3,15 @@
 //! background tabs, no favicons, no extensions, no background services.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod adblock;
 mod scripts;
 mod store;
+mod update;
 
 use serde_json::{json, Value};
 use std::{
+    cell::Cell,
+    collections::HashSet,
     sync::atomic::{AtomicBool, AtomicU8, Ordering},
     borrow::Cow,
     collections::{hash_map::RandomState, HashMap},
@@ -37,7 +41,10 @@ static HIDE_JS: &str = include_str!("../assets/hide.js");
 static ADBLOCK_JS: &str = include_str!("../assets/adblock.js");
 static READER_JS: &str = include_str!("../assets/reader.js");
 static PICKER_JS: &str = include_str!("../assets/picker.js");
-static HOSTS: &str = include_str!("../assets/hosts.txt");
+static FAVICON_JS: &str = include_str!("../assets/favicon.js");
+static SITELOOK_JS: &str = include_str!("../assets/sitelook.js");
+// Recent real pop-up windows (window.open with a size), for the limiter.
+static POPUPS: std::sync::Mutex<Vec<Instant>> = std::sync::Mutex::new(Vec::new());
 static ICON_PNG: &[u8] = include_bytes!("../assets/icon-96.png");
 static ICON_RGBA: &[u8] = include_bytes!("../assets/icon-64.rgba");
 
@@ -51,7 +58,7 @@ const UI_URL: &str = "http://lumen.localhost/ui.html";
 const UI_URL_NIX: &str = "lumen://localhost/ui.html";
 
 // Strict policy for the browser's own UI page: nothing external, no network.
-const UI_CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; font-src 'self'; connect-src 'none'; img-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
+const UI_CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; font-src 'self'; connect-src 'none'; img-src 'self' https: http: data:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
 
 // Files that run code when opened. Blocked from auto-saving unless settings.json allows it.
 const RISKY_EXT: &[&str] = &[
@@ -70,6 +77,7 @@ static LOW_MEM: AtomicBool = AtomicBool::new(false);
 // 0 = light, 1 = dark, 2 = follow system
 static THEME: AtomicU8 = AtomicU8::new(0);
 // Custom UI colors as JSON ("null" when none), so the UI page can paint them from its first frame.
+static AUTO_UPDATE: AtomicBool = AtomicBool::new(true);
 static COLORS: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
 const COLOR_KEYS: [&str; 4] = ["accent", "bg", "side", "text"];
@@ -147,6 +155,7 @@ enum Ev {
     Load(u64, bool, String),
     Open(String),
     Toast(String),
+    Update(update::Outcome),
     Tick,
 }
 
@@ -157,9 +166,20 @@ struct Tab {
     pinned: bool,
     private: bool,
     loading: bool,
+    icon: String,
+    group: u64,
     used: Instant,
     wv: Option<WebView>,
 }
+
+struct Group {
+    id: u64,
+    name: String,
+    color: String,
+    collapsed: bool,
+}
+
+const GROUP_COLORS: [&str; 8] = ["#2563eb", "#16a34a", "#dc2626", "#d97706", "#7c3aed", "#0891b2", "#db2777", "#4b5563"];
 
 struct App {
     window: Window,
@@ -194,6 +214,20 @@ struct App {
     pending: Vec<(u64, String, String)>,
     editor: bool,
     colors: Value,
+    groups: Vec<Group>,
+    next_group: u64,
+    rename_group: Cell<u64>,
+    decks: Vec<Value>,
+    notes: serde_json::Map<String, Value>,
+    notes_banner: bool,
+    reminder: Option<(u64, String)>,
+    sites: serde_json::Map<String, Value>,
+    force_dark: bool,
+    update_repo: String,
+    update_status: String,
+    update_ready: Option<String>,
+    auto_update: bool,
+    quit: bool,
 }
 
 fn builder<'a>(ctx: &'a mut WebContext) -> WebViewBuilder<'a> {
@@ -257,9 +291,9 @@ fn set_mem(v: &WebView, low: bool) {
     }
 }
 
+/// Tiny cosmetic stylesheet; the real blocking happens at the network level (see adblock.rs).
 fn adblock_script() -> String {
-    let hosts: Vec<&str> = HOSTS.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
-    ADBLOCK_JS.replace("__HOSTS__", &serde_json::to_string(&hosts).unwrap_or_else(|_| "[]".into()))
+    ADBLOCK_JS.to_string()
 }
 
 fn window_theme() -> Option<Theme> {
@@ -281,6 +315,43 @@ fn ui_url() -> &'static str {
     }
 }
 
+/// A per-site look: mode default/off/dark/custom. Custom needs three readable #rrggbb colors.
+fn valid_site_cfg(v: &Value) -> Option<Value> {
+    let o = v.as_object()?;
+    let mode = o.get("mode")?.as_str()?;
+    match mode {
+        "default" | "off" | "dark" => Some(json!({"mode": mode})),
+        "custom" => {
+            let c = |k: &str| -> Option<String> {
+                let x = o.get(k)?.as_str()?.to_ascii_lowercase();
+                lum(&x)?;
+                Some(x)
+            };
+            let (bg, text, link) = (c("bg")?, c("text")?, c("link")?);
+            if contrast(&text, &bg)? < 3.0 || contrast(&link, &bg)? < 2.5 {
+                return None;
+            }
+            let strong = o.get("strong").and_then(|x| x.as_bool()).unwrap_or(false);
+            Some(json!({"mode": "custom", "bg": bg, "text": text, "link": link, "strong": strong}))
+        }
+        _ => None,
+    }
+}
+
+fn note_host(url: &str) -> String {
+    let h = host_of(url).to_ascii_lowercase();
+    h.strip_prefix("www.").map(String::from).unwrap_or(h)
+}
+
+fn host_ok(h: &str) -> bool {
+    !h.is_empty() && h.len() <= 253 && h.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == ':')
+}
+
+fn icon_ok(u: &str) -> bool {
+    let l = u.to_ascii_lowercase();
+    u.len() <= 2048 && (l.starts_with("https://") || l.starts_with("http://") || l.starts_with("data:image/"))
+}
+
 fn safe_url(u: &str) -> bool {
     let l = u.trim().to_ascii_lowercase();
     l.starts_with("https://") || l.starts_with("http://")
@@ -288,7 +359,7 @@ fn safe_url(u: &str) -> bool {
 
 fn nav_allowed(u: &str) -> bool {
     let l = u.to_ascii_lowercase();
-    l.starts_with("https://") || l.starts_with("http://") || l == "about:blank" || l.starts_with("blob:")
+    l.starts_with("https://") || l.starts_with("http://") || l.starts_with("about:blank") || l.starts_with("blob:")
 }
 
 fn safe_selector(s: &str) -> bool {
@@ -329,10 +400,11 @@ fn make_view(
     bounds: Rect,
     dl: PathBuf,
     allow_risky: bool,
+    block_ads: bool,
 ) -> Option<WebView> {
     let (p_ipc, p_title, p_load, p_new, p_dl, p_dlb) =
         (proxy.clone(), proxy.clone(), proxy.clone(), proxy.clone(), proxy.clone(), proxy.clone());
-    builder(ctx)
+    let wv = builder(ctx)
         .with_url(url)
         .with_bounds(bounds)
         .with_initialization_script(init)
@@ -361,7 +433,23 @@ fn make_view(
         .with_on_page_load_handler(move |e, u| {
             let _ = p_load.send_event(Ev::Load(id, matches!(e, PageLoadEvent::Started), u));
         })
-        .with_new_window_req_handler(move |u, _| {
+        .with_new_window_req_handler(move |u, f| {
+            if !nav_allowed(&u) {
+                return NewWindowResponse::Deny;
+            }
+            // window.open(url, name, "width=...") is a pop-up: let WebView2 open a real window so the
+            // page keeps window.opener (OAuth and "Sign in with Google" depend on it).
+            // Plain links and window.open without features become a normal tab.
+            if f.size.is_some() || f.position.is_some() {
+                let mut v = POPUPS.lock().unwrap_or_else(|e| e.into_inner());
+                v.retain(|t| t.elapsed() < Duration::from_secs(10));
+                if v.len() >= 3 {
+                    let _ = p_new.send_event(Ev::Toast("Pop-up blocked".into()));
+                    return NewWindowResponse::Deny;
+                }
+                v.push(Instant::now());
+                return NewWindowResponse::Allow;
+            }
             let _ = p_new.send_event(Ev::Open(u));
             NewWindowResponse::Deny
         })
@@ -382,7 +470,13 @@ fn make_view(
             let _ = p_dl.send_event(Ev::Toast(if ok { format!("Saved {name} to Downloads") } else { "Download failed".into() }));
         })
         .build_as_child(window)
-        .ok()
+        .ok();
+    if block_ads {
+        if let Some(v) = &wv {
+            adblock::attach(v);
+        }
+    }
+    wv
 }
 
 impl App {
@@ -651,6 +745,10 @@ impl App {
         let mut s = KEYS_JS.replace("__NONCE__", &self.nonce);
         s.push('\n');
         s.push_str(&HIDE_JS.replace("__HIDE__", &hidden));
+        s.push('\n');
+        s.push_str(&FAVICON_JS.replace("__NONCE__", &self.nonce));
+        s.push('\n');
+        s.push_str(&SITELOOK_JS.replace("__SITECFG__", &json!({"force": self.force_dark, "sites": self.sites}).to_string()));
         if let Some(a) = &self.adblock {
             s.push('\n');
             s.push_str(a);
@@ -668,7 +766,7 @@ impl App {
         }
         let init = self.init_script();
         let bounds = self.content_rect();
-        let wv = make_view(&self.window, &mut self.ctx, &self.proxy, id, &url, private, init, bounds, self.downloads.clone(), self.allow_risky);
+        let wv = make_view(&self.window, &mut self.ctx, &self.proxy, id, &url, private, init, bounds, self.downloads.clone(), self.allow_risky, self.adblock.is_some());
         if let Some(t) = self.tab(id) {
             t.loading = wv.is_some();
             t.wv = wv;
@@ -728,7 +826,7 @@ impl App {
         }
         let id = self.next;
         self.next += 1;
-        self.tabs.push(Tab { id, url: url.into(), title: String::new(), pinned: false, private, loading: false, used: Instant::now(), wv: None });
+        self.tabs.push(Tab { id, url: url.into(), title: String::new(), pinned: false, private, loading: false, icon: String::new(), group: 0, used: Instant::now(), wv: None });
         self.select(id);
     }
 
@@ -805,8 +903,381 @@ impl App {
         self.select(id);
     }
 
+    fn toast(&self, msg: &str) {
+        self.eval_ui(&format!("toast({})", json!(msg)));
+    }
+
+    // ---- tab groups and decks ---------------------------------------------
+
+    /// Keep each group's tabs together, groups in order, ungrouped tabs last.
+    fn normalize(&mut self) {
+        let order: HashMap<u64, usize> = self.groups.iter().enumerate().map(|(i, g)| (g.id, i)).collect();
+        self.tabs.sort_by_key(|t| if t.group == 0 { usize::MAX } else { *order.get(&t.group).unwrap_or(&usize::MAX) });
+    }
+
+    fn after_group_change(&mut self) {
+        let used: HashSet<u64> = self.tabs.iter().map(|t| t.group).collect();
+        self.groups.retain(|g| used.contains(&g.id));
+        self.normalize();
+        self.dirty_session = true;
+        self.push();
+    }
+
+    fn push_decks(&self) {
+        let list: Vec<Value> = self
+            .decks
+            .iter()
+            .map(|d| json!({"name": d.get("name"), "color": d.get("color"), "count": d.get("tabs").and_then(|t| t.as_array()).map(|a| a.len()).unwrap_or(0)}))
+            .collect();
+        self.eval_ui(&format!("S.decks={};render()", json!(list)));
+    }
+
+    fn group_cmd(&mut self, cmd: &str, v: &Value) {
+        let gid = v.get("gid").and_then(|x| x.as_u64()).unwrap_or(0);
+        match cmd {
+            "tab-group" => {
+                let id = v.get("id").and_then(|x| x.as_u64()).unwrap_or(0);
+                if self.tabs.iter().any(|t| t.id == id && t.private) {
+                    self.toast("Private tabs can't be grouped");
+                    return;
+                }
+                let target = match v.get("group") {
+                    Some(Value::String(x)) if x == "new" => {
+                        let g = self.next_group;
+                        self.next_group += 1;
+                        let color = GROUP_COLORS[self.groups.len() % GROUP_COLORS.len()].to_string();
+                        self.groups.push(Group { id: g, name: format!("Group {g}"), color, collapsed: false });
+                        self.rename_group.set(g);
+                        g
+                    }
+                    Some(x) => x.as_u64().filter(|g| self.groups.iter().any(|gg| gg.id == *g)).unwrap_or(0),
+                    None => 0,
+                };
+                if let Some(t) = self.tab(id) {
+                    t.group = target;
+                    if target != 0 {
+                        t.pinned = false;
+                    }
+                }
+                self.after_group_change();
+            }
+            "group-collapse" => {
+                if let Some(g) = self.groups.iter_mut().find(|g| g.id == gid) {
+                    g.collapsed = !g.collapsed;
+                }
+                self.dirty_session = true;
+                self.push();
+            }
+            "group-rename" => {
+                let name: String = v.get("name").and_then(|x| x.as_str()).unwrap_or("").chars().filter(|c| !c.is_control()).take(30).collect();
+                if !name.trim().is_empty() {
+                    if let Some(g) = self.groups.iter_mut().find(|g| g.id == gid) {
+                        g.name = name.trim().to_string();
+                    }
+                }
+                self.dirty_session = true;
+                self.push();
+            }
+            "group-ungroup" => {
+                for t in self.tabs.iter_mut().filter(|t| t.group == gid) {
+                    t.group = 0;
+                }
+                self.after_group_change();
+            }
+            "group-close" => {
+                let ids: Vec<u64> = self.tabs.iter().filter(|t| t.group == gid).map(|t| t.id).collect();
+                for id in ids {
+                    self.close(id);
+                }
+                self.after_group_change();
+            }
+            "group-deck" => {
+                let stash = v.get("stash").and_then(|x| x.as_bool()).unwrap_or(false);
+                let Some((name, color)) = self.groups.iter().find(|g| g.id == gid).map(|g| (g.name.clone(), g.color.clone())) else { return };
+                let tabs: Vec<Value> = self
+                    .tabs
+                    .iter()
+                    .filter(|t| t.group == gid && safe_url(&t.url))
+                    .take(100)
+                    .map(|t| json!({"url": t.url, "title": t.title, "icon": t.icon}))
+                    .collect();
+                if tabs.is_empty() {
+                    self.toast("Nothing to save: the group's tabs have no pages yet");
+                    return;
+                }
+                if self.decks.len() >= 50 {
+                    self.toast("Deck limit reached (50). Delete one first");
+                    return;
+                }
+                self.decks.push(json!({"name": name, "color": color, "tabs": tabs}));
+                store::save("decks.json", &json!(self.decks));
+                if stash {
+                    self.group_cmd("group-close", v);
+                    self.toast(&format!("Stashed \"{name}\" as a deck"));
+                } else {
+                    self.toast(&format!("Saved \"{name}\" as a deck"));
+                }
+                self.push_decks();
+            }
+            "decks-list" => self.push_decks(),
+            "deck-open" => {
+                let idx = v.get("idx").and_then(|x| x.as_u64()).unwrap_or(u64::MAX) as usize;
+                let Some(deck) = self.decks.get(idx).cloned() else { return };
+                let g = self.next_group;
+                self.next_group += 1;
+                let name = deck.get("name").and_then(|x| x.as_str()).unwrap_or("Deck").to_string();
+                let color = deck.get("color").and_then(|x| x.as_str()).filter(|c| lum(c).is_some()).unwrap_or(GROUP_COLORS[0]).to_string();
+                let mut first = None;
+                for t in deck.get("tabs").and_then(|t| t.as_array()).into_iter().flatten() {
+                    let url = t.get("url").and_then(|x| x.as_str()).unwrap_or("");
+                    if !safe_url(url) {
+                        continue;
+                    }
+                    let id = self.next;
+                    self.next += 1;
+                    first.get_or_insert(id);
+                    self.tabs.push(Tab {
+                        id,
+                        url: url.into(),
+                        title: t.get("title").and_then(|x| x.as_str()).unwrap_or("").into(),
+                        pinned: false,
+                        private: false,
+                        loading: false,
+                        icon: t.get("icon").and_then(|x| x.as_str()).filter(|i| icon_ok(i)).unwrap_or("").into(),
+                        group: g,
+                        used: Instant::now(),
+                        wv: None,
+                    });
+                }
+                if let Some(first) = first {
+                    self.groups.push(Group { id: g, name, color, collapsed: false });
+                    self.normalize();
+                    self.select(first);
+                } else {
+                    self.toast("That deck has no usable tabs");
+                }
+            }
+            "deck-delete" => {
+                let idx = v.get("idx").and_then(|x| x.as_u64()).unwrap_or(u64::MAX) as usize;
+                if idx < self.decks.len() {
+                    self.decks.remove(idx);
+                    store::save("decks.json", &json!(self.decks));
+                }
+                self.push_decks();
+            }
+            _ => {}
+        }
+    }
+
+    // ---- notes for websites -----------------------------------------------
+
+    fn note_cmd(&mut self, cmd: &str, v: &Value) {
+        let s = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
+        match cmd {
+            "note-get" => {
+                let mut host = s("host");
+                if host.is_empty() {
+                    host = note_host(&self.active_url());
+                }
+                if !host_ok(&host) {
+                    self.toast("Open a website first");
+                    return;
+                }
+                let text = self.notes.get(&host).and_then(|n| n.get("text")).and_then(|t| t.as_str()).unwrap_or("").to_string();
+                self.eval_ui(&format!("showNote({},{})", json!(host), json!(text)));
+            }
+            "note-save" => {
+                let host = s("host");
+                if !host_ok(&host) {
+                    return;
+                }
+                let text: String = s("text").chars().take(5000).collect();
+                if text.trim().is_empty() {
+                    self.notes.remove(&host);
+                } else {
+                    if self.notes.len() >= 500 && !self.notes.contains_key(&host) {
+                        self.toast("Note limit reached (500)");
+                        return;
+                    }
+                    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+                    self.notes.insert(host, json!({"text": text, "t": t}));
+                }
+                store::save("notes.json", &Value::Object(self.notes.clone()));
+                self.toast("Note saved");
+                self.push();
+            }
+            "notes-list" => {
+                let mut list: Vec<(u64, Value)> = self
+                    .notes
+                    .iter()
+                    .map(|(h, n)| {
+                        let t = n.get("t").and_then(|x| x.as_u64()).unwrap_or(0);
+                        let prev: String = n.get("text").and_then(|x| x.as_str()).unwrap_or("").lines().next().unwrap_or("").chars().take(80).collect();
+                        (t, json!([h, prev]))
+                    })
+                    .collect();
+                list.sort_by(|a, b| b.0.cmp(&a.0));
+                let list: Vec<Value> = list.into_iter().map(|x| x.1).collect();
+                self.eval_ui(&format!("S.notes={};render()", json!(list)));
+            }
+            "remind-dismiss" => {
+                self.reminder = None;
+                self.push();
+            }
+            _ => {}
+        }
+    }
+
+    // ---- per-site looks (force dark, custom colors) -----------------------
+
+    /// Re-applies the look to the page that is showing, without reloading it.
+    fn apply_site_live(&self) {
+        let host = note_host(&self.active_url());
+        let cfg = json!({"force": self.force_dark, "site": self.sites.get(&host)});
+        if let Some(v) = self.active_view() {
+            let _ = v.evaluate_script(&format!("window.__lumenSite&&window.__lumenSite({cfg})"));
+        }
+    }
+
+    fn save_sites(&self) {
+        store::save("sites.json", &Value::Object(self.sites.clone()));
+    }
+
+    fn site_cmd(&mut self, cmd: &str, v: &Value) {
+        match cmd {
+            "site-get" => {
+                let host = note_host(&self.active_url());
+                if !host_ok(&host) {
+                    self.toast("Open a website first");
+                    return;
+                }
+                let cfg = self.sites.get(&host).cloned().unwrap_or_else(|| json!({"mode": "default"}));
+                let all: Vec<&String> = self.sites.keys().collect();
+                self.eval_ui(&format!("showSite({},{},{})", json!(host), cfg, json!(all)));
+            }
+            "site-save" => {
+                let host = v.get("host").and_then(|x| x.as_str()).unwrap_or("").to_ascii_lowercase();
+                if !host_ok(&host) {
+                    return;
+                }
+                let Some(cfg) = v.get("cfg").and_then(valid_site_cfg) else {
+                    self.toast("Those colors are too hard to read together");
+                    return;
+                };
+                if cfg.get("mode").and_then(|m| m.as_str()) == Some("default") {
+                    self.sites.remove(&host);
+                } else {
+                    if self.sites.len() >= 300 && !self.sites.contains_key(&host) {
+                        self.toast("Site look limit reached (300)");
+                        return;
+                    }
+                    self.sites.insert(host, cfg);
+                }
+                self.save_sites();
+                self.apply_site_live();
+                self.push();
+                self.toast("Saved");
+            }
+            "sites-reset" => {
+                self.sites.clear();
+                self.save_sites();
+                self.apply_site_live();
+                self.push();
+                self.toast("All site looks reset");
+            }
+            "sites-export" => {
+                if self.sites.is_empty() {
+                    self.toast("You have no site looks to export yet");
+                    return;
+                }
+                let doc = json!({"lumen_sites": 1, "sites": self.sites});
+                let fname = "Lumen site looks.json";
+                let path = unique_path(&self.downloads, std::ffi::OsStr::new(fname));
+                let shown = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| fname.into());
+                match std::fs::write(&path, serde_json::to_string_pretty(&doc).unwrap_or_default()) {
+                    Ok(_) => self.toast(&format!("Saved {shown} to Downloads")),
+                    Err(_) => self.toast("Could not save the file"),
+                }
+            }
+            "sites-import" => {
+                let text = v.get("text").and_then(|x| x.as_str()).unwrap_or("");
+                let doc = if text.len() <= 200_000 { serde_json::from_str::<Value>(text).ok() } else { None };
+                let sites = doc.as_ref().filter(|d| d.get("lumen_sites").and_then(|x| x.as_u64()) == Some(1)).and_then(|d| d.get("sites")).and_then(|x| x.as_object());
+                let Some(sites) = sites else {
+                    self.toast("That is not a Lumen site looks file");
+                    return;
+                };
+                let mut n = 0;
+                for (h, c) in sites {
+                    let h = h.to_ascii_lowercase();
+                    if !host_ok(&h) || self.sites.len() >= 300 && !self.sites.contains_key(&h) {
+                        continue;
+                    }
+                    if let Some(c) = valid_site_cfg(c) {
+                        if c.get("mode").and_then(|m| m.as_str()) != Some("default") {
+                            self.sites.insert(h, c);
+                            n += 1;
+                        }
+                    }
+                }
+                self.save_sites();
+                self.apply_site_live();
+                self.push();
+                self.toast(&format!("Imported {n} site looks"));
+            }
+            _ => {}
+        }
+    }
+
+    // ---- shareable color themes -------------------------------------------
+
+    fn theme_cmd(&mut self, cmd: &str, v: &Value) {
+        match cmd {
+            "theme-export" => {
+                let name: String = v.get("name").and_then(|x| x.as_str()).unwrap_or("").chars().filter(|c| c.is_alphanumeric() || *c == ' ' || *c == '-' || *c == '_').take(40).collect();
+                let name = if name.trim().is_empty() { "My theme".to_string() } else { name.trim().to_string() };
+                let Some(colors) = v.get("colors").and_then(valid_colors) else {
+                    self.toast("Those colors are too hard to read to share");
+                    return;
+                };
+                let doc = json!({"lumen_theme": 1, "name": name, "mode": theme_name(), "colors": colors});
+                let fname = format!("Lumen theme - {name}.json");
+                let path = unique_path(&self.downloads, std::ffi::OsStr::new(&fname));
+                let shown = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(fname);
+                match std::fs::write(&path, serde_json::to_string_pretty(&doc).unwrap_or_default()) {
+                    Ok(_) => self.toast(&format!("Saved {shown} to Downloads")),
+                    Err(_) => self.toast("Could not save the file"),
+                }
+            }
+            "theme-import" => {
+                let text = v.get("text").and_then(|x| x.as_str()).unwrap_or("");
+                let doc = if text.len() <= 8000 { serde_json::from_str::<Value>(text).ok() } else { None };
+                let Some(doc) = doc.filter(|d| d.get("lumen_theme").and_then(|x| x.as_u64()) == Some(1)) else {
+                    self.toast("That is not a Lumen theme file");
+                    return;
+                };
+                let Some(colors) = doc.get("colors").and_then(valid_colors) else {
+                    self.toast("The theme's colors are missing or too hard to read");
+                    return;
+                };
+                *COLORS.lock().unwrap() = colors.to_string();
+                self.colors = colors;
+                if let Some(m) = doc.get("mode").and_then(|x| x.as_str()) {
+                    if ["light", "dark", "system"].contains(&m) {
+                        self.apply_theme(m);
+                    }
+                }
+                self.save_settings();
+                self.push();
+                let name: String = doc.get("name").and_then(|x| x.as_str()).unwrap_or("theme").chars().filter(|c| !c.is_control()).take(40).collect();
+                self.toast(&format!("Imported {name}"));
+            }
+            _ => {}
+        }
+    }
+
     fn settings_json(&self) -> Value {
-        json!({"search": self.search, "sleep_minutes": self.sleep_min, "adblock": self.adblock.is_some(), "allow_risky_downloads": self.allow_risky, "theme": theme_name(), "low_memory": LOW_MEM.load(Ordering::Relaxed), "scripts_enabled": self.scripts_on, "script_prompt": self.script_prompt, "colors": self.colors})
+        json!({"search": self.search, "sleep_minutes": self.sleep_min, "adblock": self.adblock.is_some(), "allow_risky_downloads": self.allow_risky, "theme": theme_name(), "low_memory": LOW_MEM.load(Ordering::Relaxed), "scripts_enabled": self.scripts_on, "script_prompt": self.script_prompt, "colors": self.colors, "notes_banner": self.notes_banner, "force_dark": self.force_dark, "auto_update": self.auto_update, "update_repo": self.update_repo})
     }
 
     fn save_settings(&self) {
@@ -862,6 +1333,26 @@ impl App {
                     }
                 },
             },
+            "auto_update" => {
+                if let Some(b) = val.and_then(|x| x.as_bool()) {
+                    self.auto_update = b;
+                    AUTO_UPDATE.store(b, Ordering::Relaxed);
+                }
+            }
+            "force_dark" => {
+                if let Some(b) = val.and_then(|x| x.as_bool()) {
+                    self.force_dark = b;
+                    self.apply_site_live();
+                }
+            }
+            "notes_banner" => {
+                if let Some(b) = val.and_then(|x| x.as_bool()) {
+                    self.notes_banner = b;
+                    if !b {
+                        self.reminder = None;
+                    }
+                }
+            }
             "theme" => {
                 if let Some(t) = val.and_then(|x| x.as_str()) {
                     self.apply_theme(t);
@@ -921,6 +1412,13 @@ impl App {
                 self.hidden.clear();
                 self.closed.clear();
                 scripts::erase_all();
+                self.notes.clear();
+                self.decks.clear();
+                self.groups.clear();
+                self.reminder = None;
+                for f in ["notes.json", "decks.json"] {
+                    let _ = std::fs::remove_file(store::dir().join(f));
+                }
                 self.pending.clear();
                 self.eval_ui("S.scripts=[];render()");
                 for f in ["history.json", "bookmarks.json", "hidden.json", "session.json"] {
@@ -940,9 +1438,9 @@ impl App {
         let tabs: Vec<Value> = self
             .tabs
             .iter()
-            .map(|t| json!({"id": t.id, "title": t.title, "url": t.url, "pinned": t.pinned, "private": t.private, "loading": t.loading, "sleeping": t.wv.is_none() && !t.url.is_empty()}))
+            .map(|t| json!({"id": t.id, "title": t.title, "url": t.url, "pinned": t.pinned, "private": t.private, "loading": t.loading, "icon": t.icon, "group": t.group, "sleeping": t.wv.is_none() && !t.url.is_empty()}))
             .collect();
-        let s = json!({"tabs": tabs, "active": self.active, "bm": self.bm, "sw": self.sw, "settings": self.settings_json(), "editor": self.editor, "locked": self.locked(), "pw_set": self.pw_set, "ask": self.pending.iter().find(|p| p.0 == self.active).map(|p| json!({"name": p.1, "host": p.2}))});
+        let s = json!({"tabs": tabs, "active": self.active, "bm": self.bm, "sw": self.sw, "settings": self.settings_json(), "update": {"version": update::CURRENT, "status": self.update_status, "ready": self.update_ready, "configured": update::configured(&self.update_repo)}, "editor": self.editor, "groups": self.groups.iter().map(|g| json!({"id": g.id, "name": g.name, "color": g.color, "collapsed": g.collapsed})).collect::<Vec<_>>(), "rename": self.rename_group.replace(0), "has_note": self.notes.contains_key(&note_host(&self.active_url())), "site_mode": self.sites.get(&note_host(&self.active_url())).and_then(|s| s.get("mode")).and_then(|m| m.as_str()).unwrap_or("default"), "reminder": self.reminder.as_ref().filter(|r| r.0 == self.active).and_then(|r| self.notes.get(&r.1).map(|n| json!({"host": r.1, "text": n.get("text").and_then(|x| x.as_str()).unwrap_or("").chars().take(200).collect::<String>()}))), "locked": self.locked(), "pw_set": self.pw_set, "ask": self.pending.iter().find(|p| p.0 == self.active).map(|p| json!({"name": p.1, "host": p.2}))});
         self.eval_ui(&format!("window.__s({})", s));
     }
 
@@ -1061,6 +1559,20 @@ impl App {
     /// Messages from web pages. A page can post anything to window.ipc, so only a
     /// secret-nonce key message from the visible tab, or a hide-save while the picker is armed, is honoured.
     fn tab_ipc(&mut self, id: u64, v: &Value) {
+        if v.get("cmd").and_then(|c| c.as_str()) == Some("icon") {
+            let ok = v.get("n").and_then(|n| n.as_str()) == Some(self.nonce.as_str());
+            let url = v.get("url").and_then(|x| x.as_str()).unwrap_or("");
+            if ok && icon_ok(url) {
+                if let Some(t) = self.tab(id) {
+                    if !t.private && t.icon != url {
+                        t.icon = url.to_string();
+                        self.dirty_session = true;
+                        self.push();
+                    }
+                }
+            }
+            return;
+        }
         if id != self.active {
             return;
         }
@@ -1113,7 +1625,11 @@ impl App {
             "pin" => {
                 if let Some(t) = self.tab(id) {
                     t.pinned = !t.pinned;
+                    if t.pinned {
+                        t.group = 0;
+                    }
                 }
+                self.after_group_change();
                 self.dirty_session = true;
                 self.push();
             }
@@ -1182,6 +1698,34 @@ impl App {
                     let _ = w.focus();
                 }
             }
+            c if c.starts_with("group-") || c == "tab-group" || c.starts_with("deck") => self.group_cmd(c, v),
+            c if c.starts_with("note") || c == "remind-dismiss" => self.note_cmd(c, v),
+            "update-check" => {
+                if !update::configured(&self.update_repo) {
+                    self.update_status = "Updates are not set up yet (see the README)".into();
+                } else {
+                    self.update_status = "Checking...".into();
+                    let (p, repo) = (self.proxy.clone(), self.update_repo.clone());
+                    std::thread::spawn(move || {
+                        let _ = p.send_event(Ev::Update(update::check_and_stage(&repo)));
+                    });
+                }
+                self.push();
+            }
+            "update-apply" => {
+                self.dirty_session = true;
+                self.flush();
+                match update::apply_staged() {
+                    Ok(true) => {
+                        update::relaunch();
+                        self.quit = true;
+                    }
+                    Ok(false) => self.toast("No update is ready"),
+                    Err(e) => self.toast(&e),
+                }
+            }
+            c if c.starts_with("theme-") => self.theme_cmd(c, v),
+            c if c.starts_with("site") => self.site_cmd(c, v),
             c if c.starts_with("script-") => self.script_cmd(c, v),
             "clear" => self.clear_data(&s("what")),
             _ => {}
@@ -1199,10 +1743,28 @@ impl App {
                     self.eval_ui("toast('Pop-up blocked')");
                 } else {
                     self.popups.push(Instant::now());
+                    let g = self.tabs.iter().find(|t| t.id == self.active && !t.private).map(|t| t.group).unwrap_or(0);
                     self.new_tab(&u, false);
+                    if g != 0 {
+                        if let Some(t) = self.tabs.last_mut() {
+                            t.group = g;
+                        }
+                        self.after_group_change();
+                    }
                 }
             }
             Ev::Toast(m) => self.eval_ui(&format!("toast({})", json!(m))),
+            Ev::Update(o) => {
+                match o {
+                    update::Outcome::UpToDate => self.update_status = "You're up to date".into(),
+                    update::Outcome::Ready(v) => {
+                        self.update_status = format!("Version {v} is ready");
+                        self.update_ready = Some(v);
+                    }
+                    update::Outcome::Error(e) => self.update_status = format!("Update problem: {e}"),
+                }
+                self.push();
+            }
             Ev::Title(id, title) => {
                 let mut url = None;
                 if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
@@ -1230,6 +1792,9 @@ impl App {
             Ev::Load(id, started, url) => {
                 let mut record = None;
                 if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
+                    if started && host_of(&t.url) != host_of(&url) {
+                        t.icon.clear();
+                    }
                     t.loading = started;
                     if !url.is_empty() && url != "about:blank" {
                         t.url = url.clone();
@@ -1238,8 +1803,15 @@ impl App {
                         record = Some(t.title.clone());
                     }
                 }
+                if started && self.reminder.as_ref().map(|r| r.0 == id).unwrap_or(false) {
+                    self.reminder = None;
+                }
                 if !started {
                     self.run_scripts(id, &url);
+                    let h = note_host(&url);
+                    if self.notes_banner && self.notes.contains_key(&h) {
+                        self.reminder = Some((id, h));
+                    }
                 }
                 if let Some(title) = record {
                     self.hist.retain(|h| h.0 != url);
@@ -1269,12 +1841,19 @@ impl App {
         }
     }
 
+    fn after_group_state_restore(&mut self) {
+        let used: HashSet<u64> = self.tabs.iter().map(|t| t.group).collect();
+        self.groups.retain(|g| used.contains(&g.id));
+        self.normalize();
+    }
+
     fn flush(&mut self) {
         if self.dirty_session {
             let list: Vec<&Tab> = self.tabs.iter().filter(|t| !t.private && !t.url.is_empty()).collect();
             let active = list.iter().position(|t| t.id == self.active).unwrap_or(0);
-            let tabs: Vec<Value> = list.iter().map(|t| json!({"url": t.url, "title": t.title, "pinned": t.pinned})).collect();
-            store::save("session.json", &json!({"active": active, "tabs": tabs}));
+            let tabs: Vec<Value> = list.iter().map(|t| json!({"url": t.url, "title": t.title, "pinned": t.pinned, "icon": t.icon, "group": t.group})).collect();
+            let groups: Vec<Value> = self.groups.iter().map(|g| json!({"id": g.id, "name": g.name, "color": g.color, "collapsed": g.collapsed})).collect();
+            store::save("session.json", &json!({"active": active, "tabs": tabs, "groups": groups}));
             self.dirty_session = false;
         }
         if self.dirty_hist {
@@ -1290,6 +1869,17 @@ fn main() {
         let _ = std::fs::write(store::dir().join("crash.log"), info.to_string());
     }));
     let settings = store::load("settings.json");
+    update::cleanup_old();
+    let auto_update = settings.get("auto_update").and_then(|v| v.as_bool()).unwrap_or(true);
+    AUTO_UPDATE.store(auto_update, Ordering::Relaxed);
+    let update_repo = settings.get("update_repo").and_then(|v| v.as_str()).filter(|r| update::repo_ok(r)).unwrap_or(update::DEFAULT_REPO).to_string();
+    // A verified update that was downloaded last time is installed before anything opens.
+    if auto_update && update::configured(&update_repo) {
+        if let Ok(true) = update::apply_staged() {
+            update::relaunch();
+            return;
+        }
+    }
     let colors = settings.get("colors").and_then(valid_colors).unwrap_or(Value::Null);
     *COLORS.lock().unwrap() = colors.to_string();
     let search = settings.get("search").and_then(|v| v.as_str()).unwrap_or("https://www.google.com/search?q=%s").to_string();
@@ -1391,6 +1981,20 @@ fn main() {
         pending: Vec::new(),
         editor: false,
         colors,
+        groups: Vec::new(),
+        next_group: 1,
+        rename_group: Cell::new(0),
+        decks: store::load("decks.json").as_array().cloned().unwrap_or_default(),
+        notes: store::load("notes.json").as_object().cloned().unwrap_or_default(),
+        notes_banner: settings.get("notes_banner").and_then(|v| v.as_bool()).unwrap_or(true),
+        reminder: None,
+        sites: store::load("sites.json").as_object().map(|o| o.iter().filter_map(|(h, c)| host_ok(h).then(|| valid_site_cfg(c).map(|c| (h.clone(), c))).flatten()).filter(|(_, c)| c.get("mode").and_then(|m| m.as_str()) != Some("default")).collect()).unwrap_or_default(),
+        force_dark: settings.get("force_dark").and_then(|v| v.as_bool()).unwrap_or(false),
+        update_repo: update_repo.clone(),
+        update_status: String::new(),
+        update_ready: None,
+        auto_update,
+        quit: false,
     };
 
     if settings.is_null() {
@@ -1399,6 +2003,23 @@ fn main() {
 
     // Restore last session. Tabs come back asleep: no webview until selected.
     let session = store::load("session.json");
+    let groups: Vec<Group> = session
+        .get("groups")
+        .and_then(|g| g.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|g| {
+                    Some(Group {
+                        id: g.get("id")?.as_u64()?,
+                        name: g.get("name")?.as_str()?.chars().filter(|c| !c.is_control()).take(30).collect(),
+                        color: g.get("color").and_then(|c| c.as_str()).filter(|c| lum(c).is_some()).unwrap_or(GROUP_COLORS[0]).to_string(),
+                        collapsed: g.get("collapsed").and_then(|c| c.as_bool()).unwrap_or(false),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    app.next_group = groups.iter().map(|g| g.id).max().unwrap_or(0) + 1;
     let mut restored_active = 0usize;
     if let Some(list) = session.get("tabs").and_then(|t| t.as_array()) {
         restored_active = session.get("active").and_then(|a| a.as_u64()).unwrap_or(0) as usize;
@@ -1415,18 +2036,35 @@ fn main() {
                 pinned: t.get("pinned").and_then(|x| x.as_bool()).unwrap_or(false),
                 private: false,
                 loading: false,
+                icon: t.get("icon").and_then(|x| x.as_str()).filter(|i| icon_ok(i)).unwrap_or("").into(),
+                group: t.get("group").and_then(|x| x.as_u64()).filter(|g| groups.iter().any(|gg| gg.id == *g)).unwrap_or(0),
                 used: Instant::now(),
                 wv: None,
             });
         }
     }
+    app.groups = groups;
+    app.after_group_state_restore();
     if app.tabs.is_empty() {
         let id = app.next;
         app.next += 1;
-        app.tabs.push(Tab { id, url: String::new(), title: String::new(), pinned: false, private: false, loading: false, used: Instant::now(), wv: None });
+        app.tabs.push(Tab { id, url: String::new(), title: String::new(), pinned: false, private: false, loading: false, icon: String::new(), group: 0, used: Instant::now(), wv: None });
         restored_active = 0;
     }
     app.active = app.tabs[restored_active.min(app.tabs.len() - 1)].id;
+
+    // Background update check: shortly after start, then every 6 hours. Downloads are verified and
+    // staged; they are installed the next time Lumen starts (or when you press Restart to update).
+    let up = proxy.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(20));
+        loop {
+            if AUTO_UPDATE.load(Ordering::Relaxed) && update::configured(&update_repo) {
+                let _ = up.send_event(Ev::Update(update::check_and_stage(&update_repo)));
+            }
+            std::thread::sleep(Duration::from_secs(6 * 3600));
+        }
+    });
 
     // One timer thread: wakes once a minute to sleep idle tabs and flush to disk.
     let tick = proxy.clone();
@@ -1446,7 +2084,12 @@ fn main() {
                 *cf = ControlFlow::Exit;
             }
             Event::WindowEvent { event: WindowEvent::Resized(_), .. } => app.layout(),
-            Event::UserEvent(ev) => app.on_event(ev),
+            Event::UserEvent(ev) => {
+                app.on_event(ev);
+                if app.quit {
+                    *cf = ControlFlow::Exit;
+                }
+            }
             _ => {}
         }
     });
@@ -1482,6 +2125,18 @@ mod tests {
         assert!(valid_colors(&set("red", "#ffffff", "#f5f6f8", "#1f2430")).is_none());
         assert!(valid_colors(&json!({"accent": "#2563eb"})).is_none());
         assert!(valid_colors(&set("#2563eb", "#ffffff", "#f5f6f8", "#1f2430")).is_some());
+    }
+
+    #[test]
+    fn site_looks_are_validated() {
+        assert!(valid_site_cfg(&json!({"mode": "dark"})).is_some());
+        assert!(valid_site_cfg(&json!({"mode": "evil"})).is_none());
+        let ok = json!({"mode": "custom", "bg": "#14161b", "text": "#e6e8ee", "link": "#6ea8fe", "strong": true});
+        assert!(valid_site_cfg(&ok).is_some());
+        let low = json!({"mode": "custom", "bg": "#ffffff", "text": "#fafafa", "link": "#6ea8fe"});
+        assert!(valid_site_cfg(&low).is_none());
+        let inj = json!({"mode": "custom", "bg": "red;}body{display:none", "text": "#000000", "link": "#0000ff"});
+        assert!(valid_site_cfg(&inj).is_none());
     }
 
     #[test]

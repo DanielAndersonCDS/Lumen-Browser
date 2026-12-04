@@ -18,7 +18,8 @@ input{font:inherit;color:inherit}
 body.folded #side{display:none}
 .bar{display:flex;gap:2px;align-items:center}
 .bar .sp{flex:1}
-.bar button{font-size:14px;padding:3px 8px}
+.bar button{font-size:14px;padding:3px 6px}
+#sitebtn.on{color:var(--accent)}
 #star.on{color:var(--accent)}
 .aw{position:relative}
 #addr{width:100%;border:1px solid var(--line);background:var(--field);border-radius:8px;padding:7px 9px;outline:none;user-select:text;-webkit-user-select:text}
@@ -43,6 +44,7 @@ body.folded #side{display:none}
 .row .b:hover{color:var(--text);background:var(--hover2)}
 .badge{flex:none;width:18px;height:18px;border-radius:5px;display:grid;place-items:center;font-weight:700;font-size:10px;color:#fff}
 .priv .badge{outline:2px solid #7c3aed;outline-offset:-2px;background:#fff!important;color:#7c3aed}
+.fav{width:16px;height:16px;border-radius:3px;display:block}
 .ld{animation:sp 1s linear infinite;border:2px solid #fff;border-top-color:transparent;border-radius:50%;width:12px;height:12px}
 @keyframes sp{to{transform:rotate(360deg)}}
 .hd{display:flex;align-items:center;gap:6px;font-weight:700;padding:2px 2px 4px}
@@ -79,6 +81,32 @@ input[type=color]{width:34px;height:26px;padding:0;border:1px solid var(--line);
 .pgrid{display:grid;grid-template-columns:1fr 1fr;gap:4px;padding:2px 6px 6px}
 .pbtn{display:flex;gap:6px;align-items:center;border:1px solid var(--line);background:var(--field);color:var(--text);padding:4px 6px;border-radius:6px}
 .pbtn i{width:14px;height:14px;border-radius:4px;border:1px solid rgba(0,0,0,.3);flex:none}
+#upd{background:var(--accent-bg);border:1px solid var(--accent);border-radius:8px;padding:8px;display:none}
+#upd .btns{display:flex;gap:4px;margin-top:6px}
+#upd .btns button{flex:1;border:1px solid var(--line);background:var(--field);padding:4px 2px}
+#remind{background:var(--accent-bg);border:1px solid var(--line);border-left:3px solid var(--accent);border-radius:8px;padding:8px;display:none;white-space:pre-wrap;word-break:break-word}
+#remind b{font-weight:700}
+#remind .txt{margin:4px 0;max-height:96px;overflow:hidden;color:var(--text)}
+#remind .btns{display:flex;gap:4px}
+#remind .btns button{flex:1;border:1px solid var(--line);background:var(--field);padding:4px 2px}
+.ghd{display:flex;align-items:center;gap:6px;padding:5px 6px;border-radius:7px;cursor:pointer;font-weight:500;margin-top:3px}
+.ghd:hover{background:var(--hover)}
+.ghd.act{background:var(--accent-bg)}
+.ghd .car{width:10px;color:var(--muted);font-size:10px}
+.ghd .gdot{width:9px;height:9px;border-radius:50%;flex:none;display:inline-block}
+.ghd .n,.ghd .gname{flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.ghd .gname{border:1px solid var(--accent);border-radius:5px;background:var(--field);color:var(--text);padding:1px 4px;outline:none;font:inherit}
+.ghd .cnt{color:var(--muted);font-size:11px}
+#menu{position:fixed;display:none;z-index:20;min-width:170px;max-width:215px;background:var(--field);border:1px solid var(--line);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.28);padding:4px}
+#menu .mi{padding:6px 9px;border-radius:5px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#menu .mi:hover{background:var(--accent-bg)}
+#menu .mi.danger{color:#ef4444}
+#menu hr{border:0;border-top:1px solid var(--line);margin:4px 0}
+.nta{flex:1;min-height:150px;width:100%;resize:none;border:1px solid var(--line);border-radius:8px;padding:8px;background:var(--field);color:var(--text);outline:none;font:inherit;line-height:1.5;user-select:text;-webkit-user-select:text}
+.nta:focus{border-color:var(--accent)}
+.brow{display:flex;gap:4px;margin:4px 0}
+.brow button{flex:1;border:1px solid var(--line);background:var(--field);padding:5px 2px}
+#notebtn.on{color:var(--accent)}
 #hint img{display:block;margin:0 auto 10px;width:64px;height:64px}
 .foot button:hover{color:var(--text)}
 #hint{position:fixed;left:var(--sw);right:0;top:0;bottom:0;display:grid;place-items:center;color:var(--muted)}
@@ -93,16 +121,18 @@ body.folded #hint{left:0}
 <div id="side">
   <div class="bar">
     <button id="back" title="Back (Alt+Left)">←</button><button id="fwd" title="Forward (Alt+Right)">→</button>
-    <button id="rel" title="Reload (F5)">↻</button><button id="star" title="Bookmark (Ctrl+D)">☆</button>
+    <button id="rel" title="Reload (F5)">↻</button><button id="star" title="Bookmark (Ctrl+D)">☆</button><button id="notebtn" title="Note for this site">✎</button><button id="sitebtn" title="Look of this site: dark mode or your own colors">◐</button>
     <span class="sp"></span><button id="fold" title="Fold sidebar (Ctrl+B)">⇤</button>
   </div>
   <div class="aw"><input id="addr" placeholder="Search or enter address" spellcheck="false" autocomplete="off"><div id="sug"></div></div>
   <div id="ask"></div>
+  <div id="remind"></div>
+  <div id="upd"></div>
   <div id="pins"></div>
   <div id="list"></div>
   <div class="foot">
     <button id="new" title="New tab (Ctrl+T)">+ Tab</button><button id="priv" title="Private tab (Ctrl+Shift+N)">Private</button>
-    <button id="hist" title="History (Ctrl+Y)">History</button><button id="bms" title="Bookmarks (Ctrl+Shift+B)">Marks</button><button id="scr" title="Scripts">Scripts</button><button id="set" title="Settings (Ctrl+,)">Settings</button>
+    <button id="hist" title="History (Ctrl+Y)">History</button><button id="bms" title="Bookmarks (Ctrl+Shift+B)">Marks</button><button id="decks" title="Saved groups of tabs">Decks</button><button id="notes" title="All my site notes">Notes</button><button id="scr" title="Scripts">Scripts</button><button id="set" title="Settings (Ctrl+,)">Settings</button>
   </div>
 </div>
 <div id="hint"><div><img src="/icon.png" alt=""><h1>Lumen</h1><table>
@@ -113,6 +143,7 @@ body.folded #hint{left:0}
 <div id="editor"><div class="top"><input id="ename" placeholder="script name" maxlength="40" spellcheck="false"><button class="save" id="esave" title="Ctrl+S">Save</button><button id="edel">Delete</button><button id="eclose">Close</button></div>
 <textarea id="code" spellcheck="false"></textarea>
 <div class="tip">Runs after the page loads, only on sites named in // @match lines (no all-sites patterns). You approve each site first. Ctrl+S saves.</div></div>
+<div id="menu"></div>
 <div id="toast"></div>
 <script>
 const $=id=>document.getElementById(id);
@@ -121,9 +152,161 @@ let S={tabs:[],active:0,bm:[],hist:[],sw:240,panel:'tabs'},panel='tabs',filter='
 const hue=s=>{let h=0;for(const c of s)h=(h*31+c.charCodeAt(0))%360;return h};
 const host=u=>{try{return new URL(u).hostname.replace(/^www\./,'')}catch(e){return u}};
 const pretty=u=>u.replace(/^https?:\/\//,'').replace(/^www\./,'').replace(/\/$/,'');
-const badge=t=>{const h=host(t.url)||'?';const d=document.createElement('span');d.className='badge';d.style.background='hsl('+hue(h)+' 55% 48%)';
-  if(t.loading){const l=document.createElement('span');l.className='ld';d.appendChild(l)}else d.textContent=(h[0]||'?').toUpperCase();return d};
+const badge=t=>{
+  const h=host(t.url)||'?';const d=document.createElement('span');d.className='badge';
+  const bg='hsl('+hue(h)+' 55% 48%)';
+  const letter=()=>{d.replaceChildren();d.style.background=bg;d.textContent=(h[0]||'?').toUpperCase()};
+  if(t.loading){d.style.background=bg;const l=document.createElement('span');l.className='ld';d.appendChild(l)}
+  else if(t.icon&&!t.private){
+    d.style.background='transparent';
+    const im=new Image();im.className='fav';im.referrerPolicy='no-referrer';im.decoding='async';im.alt='';
+    im.onerror=letter;im.src=t.icon;d.appendChild(im);
+  }else letter();
+  return d};
 function el(tag,cls,txt){const e=document.createElement(tag);if(cls)e.className=cls;if(txt!=null)e.textContent=txt;return e}
+let renaming=0,noteHost='',noteText='',dismissedUpdate='';
+const taskGlyphs=t=>(t||'').replace(/^\[ \]/gm,'☐').replace(/^\[x\]/gim,'☑');
+function hideMenu(){$('menu').style.display='none'}
+function showMenu(e,items){
+  e.preventDefault();e.stopPropagation();
+  const m=$('menu');m.replaceChildren();
+  items.forEach(([label,fn,cls])=>{
+    if(label==='-'){m.appendChild(document.createElement('hr'));return}
+    const d=el('div','mi'+(cls?' '+cls:''),label);d.onclick=ev=>{ev.stopPropagation();hideMenu();fn()};m.appendChild(d);
+  });
+  m.style.display='block';
+  m.style.left=Math.max(4,Math.min(e.clientX,innerWidth-m.offsetWidth-6))+'px';
+  m.style.top=Math.max(4,Math.min(e.clientY,innerHeight-m.offsetHeight-6))+'px';
+}
+document.addEventListener('click',hideMenu);
+document.addEventListener('keydown',e=>{if(e.key==='Escape')hideMenu()});
+function tabMenu(t){
+  const it=[];
+  if(!t.private){
+    it.push(['New group with this tab',()=>post({cmd:'tab-group',id:t.id,group:'new'})]);
+    (S.groups||[]).forEach(g=>{if(g.id!==t.group)it.push(['Move to '+g.name,()=>post({cmd:'tab-group',id:t.id,group:g.id})])});
+    if(t.group)it.push(['Remove from group',()=>post({cmd:'tab-group',id:t.id,group:0})]);
+    it.push(['-']);
+    it.push([t.pinned?'Unpin tab':'Pin tab',()=>post({cmd:'pin',id:t.id})]);
+  }
+  it.push(['Close tab',()=>post({cmd:'close',id:t.id}),'danger']);
+  return it;
+}
+function groupMenu(g){
+  return [['Rename',()=>{renaming=g.id;render()}],
+    ['Save as deck',()=>post({cmd:'group-deck',gid:g.id,stash:false})],
+    ['Stash as deck (save and close)',()=>post({cmd:'group-deck',gid:g.id,stash:true})],
+    ['-'],
+    ['Ungroup',()=>post({cmd:'group-ungroup',gid:g.id})],
+    ['Close all tabs in group',()=>post({cmd:'group-close',gid:g.id}),'danger']];
+}
+function groupHeader(g,members){
+  const h=el('div','ghd'+(members.some(t=>t.id===S.active)?' act':''));
+  const dot=el('i','gdot');dot.style.background=g.color;
+  let nm;
+  if(renaming===g.id){
+    nm=el('input','gname');nm.value=g.name;nm.maxLength=30;
+    nm.onclick=e=>e.stopPropagation();
+    nm.onkeydown=e=>{if(e.key==='Enter')nm.blur();if(e.key==='Escape'){nm.dataset.cancel='1';nm.blur()}};
+    nm.onblur=()=>{renaming=0;if(!nm.dataset.cancel&&nm.value.trim())post({cmd:'group-rename',gid:g.id,name:nm.value.trim()});else render()};
+    setTimeout(()=>{nm.focus();nm.select()},0);
+  }else nm=el('span','n',g.name);
+  h.append(el('span','car',g.collapsed?'▸':'▾'),dot,nm,el('span','cnt',String(members.length)));
+  h.onclick=()=>{if(renaming!==g.id)post({cmd:'group-collapse',gid:g.id})};
+  h.oncontextmenu=e=>showMenu(e,groupMenu(g));
+  return h;
+}
+function renderDecks(list){
+  const hd=el('div','hd');hd.appendChild(el('span',null,'Decks'));
+  const x=el('button',null,'×');x.onclick=()=>{panel='tabs';render()};hd.append(x);list.appendChild(hd);
+  if(S.decks===undefined){S.decks=[];post({cmd:'decks-list'})}
+  const d=S.decks||[];
+  if(!d.length)list.appendChild(el('div','note','No decks yet. Right-click a group and choose Save as deck, or Stash to save it and close its tabs. Open a deck any time to bring the whole group back.'));
+  d.forEach((k,i)=>{
+    const r=el('div','row');const dot=el('i','gdot');dot.style.cssText='width:9px;height:9px;border-radius:50%;display:inline-block;flex:none;background:'+(k.color||'#2563eb');
+    r.append(dot,el('span','t',k.name),el('span','cnt',String(k.count)));
+    r.lastChild.style.cssText='color:var(--muted);font-size:11px';
+    const del=el('button','b','×');del.title='Delete deck';del.onclick=e=>{e.stopPropagation();post({cmd:'deck-delete',idx:i})};
+    r.appendChild(del);r.title='Open this deck';r.onclick=()=>{post({cmd:'deck-open',idx:i});panel='tabs';render()};
+    list.appendChild(r);
+  });
+}
+let siteHost='',siteCfg={mode:'default'},siteAll=[];
+const SITE_PRESETS=[['Night','#14161b','#e6e8ee','#6ea8fe'],['Sepia','#f4ecd8','#3b3226','#9a3412'],['Paper','#fbfbfb','#222222','#2563eb'],['Terminal','#0b0f0b','#9be29b','#7dd3fc'],['Contrast','#000000','#ffffff','#ffd400']];
+window.showSite=(host,cfg,all)=>{siteHost=host;siteCfg=Object.assign({mode:'default',bg:'#14161b',text:'#e6e8ee',link:'#6ea8fe',strong:false},cfg||{});siteAll=all||[];panel='site';render()};
+function siteOk(c){return contrast(c.text,c.bg)>=3&&contrast(c.link,c.bg)>=2.5}
+function renderSite(list){
+  const hd=el('div','hd');hd.appendChild(el('span',null,'Site look'));
+  const x=el('button',null,'×');x.onclick=()=>{panel='tabs';render()};hd.append(x);list.appendChild(hd);
+  list.appendChild(el('div','note',siteHost));list.lastChild.style.paddingLeft='6px';
+  const sel=el('select');
+  [['default',(S.settings&&S.settings.force_dark)?'Use my default (dark)':'Use my default (normal)'],['off','Never change this site'],['dark','Dark (inverts the page)'],['custom','My colors']].forEach(([v,n])=>{const o=el('option',null,n);o.value=v;sel.appendChild(o)});
+  sel.value=siteCfg.mode;sel.onchange=()=>{siteCfg.mode=sel.value;renderSiteBody(list)};
+  list.appendChild(sel);
+  const body=el('div');body.id='sitebody';list.appendChild(body);
+  renderSiteBody(list);
+}
+function renderSiteBody(list){
+  const body=document.getElementById('sitebody');body.replaceChildren();
+  if(siteCfg.mode==='dark')body.appendChild(el('div','note','Inverts light pages (images and video keep their colors). Pages that are already dark are left alone. Can slow very heavy pages. Turn it off here if a site looks wrong.'));
+  if(siteCfg.mode==='custom'){
+    const grid=el('div','pgrid');
+    SITE_PRESETS.forEach(([n,bg,tx,lk])=>{const b=el('button','pbtn');const sw=el('i');sw.style.background='linear-gradient(135deg,'+bg+' 50%,'+lk+' 50%)';b.append(sw,document.createTextNode(n));b.onclick=()=>{Object.assign(siteCfg,{bg,text:tx,link:lk});renderSiteBody(list)};grid.appendChild(b)});
+    body.appendChild(grid);
+    [['bg','Page background'],['text','Text'],['link','Links']].forEach(([k,label])=>{
+      const r=el('label','opt');const i=el('input');i.type='color';i.value=siteCfg[k];i.oninput=()=>{siteCfg[k]=i.value;warn.style.display=siteOk(siteCfg)?'none':'block'};
+      r.append(i,el('span',null,label));body.appendChild(r);
+    });
+    const r=el('label','opt');const cb=el('input');cb.type='checkbox';cb.checked=!!siteCfg.strong;cb.onchange=()=>{siteCfg.strong=cb.checked};
+    r.append(cb,el('span',null,'Recolor everything on the page'));body.appendChild(r);
+    body.appendChild(el('div','note','Off changes just the page background, text and links. On recolors every box too, which is stronger but can hide some buttons or icons.'));
+    var warn=el('div','note','Too little contrast. Pick clearer colors.');warn.style.cssText='color:#ef4444;display:'+(siteOk(siteCfg)?'none':'block');body.appendChild(warn);
+  }
+  const ap=el('button','wide','Apply to this site');ap.onclick=()=>{
+    if(siteCfg.mode==='custom'&&!siteOk(siteCfg)){window.toast('Too little contrast. Pick clearer colors');return}
+    post({cmd:'site-save',host:siteHost,cfg:siteCfg});
+  };
+  body.appendChild(ap);
+  const others=siteAll.filter(h=>h!==siteHost);
+  if(others.length){
+    body.appendChild(el('div','sec','Other sites with a look'));
+    const c=el('div');c.style.cssText='padding:0 6px';
+    others.forEach(h=>{const ch=el('span','chip',h+' ×');ch.title='Click to reset this site';ch.onclick=()=>{post({cmd:'site-save',host:h,cfg:{mode:'default'}});siteAll=siteAll.filter(x=>x!==h);renderSiteBody(list)};c.appendChild(ch)});
+    body.appendChild(c);
+  }
+}
+window.showNote=(host,text)=>{noteHost=host;noteText=text;panel='note';render()};
+function renderNote(list){
+  const hd=el('div','hd');hd.appendChild(el('span',null,'Note'));
+  const x=el('button',null,'×');x.onclick=()=>{panel='tabs';render()};hd.append(x);list.appendChild(hd);
+  list.appendChild(el('div','note',noteHost));
+  list.lastChild.style.paddingLeft='6px';
+  const ta=el('textarea','nta');ta.value=noteText;ta.maxLength=5000;
+  ta.placeholder='Things to do or remember on this site.\nStart a line with [ ] for a task and [x] when it is done.';
+  const save=()=>post({cmd:'note-save',host:noteHost,text:ta.value});
+  ta.oninput=()=>{noteText=ta.value};
+  ta.onkeydown=e=>{if(e.ctrlKey&&e.key==='Enter'){e.preventDefault();save()}};
+  list.appendChild(ta);
+  const br=el('div','brow');
+  const tk=el('button',null,'☐ Task');tk.onclick=()=>{const a=ta.selectionStart;const ls=ta.value.lastIndexOf('\n',a-1)+1;ta.value=ta.value.slice(0,ls)+'[ ] '+ta.value.slice(ls);noteText=ta.value;ta.focus()};
+  const sv=el('button',null,'Save');sv.onclick=save;sv.style.cssText='background:var(--accent);border-color:var(--accent);color:var(--on-accent)';
+  br.append(tk,sv);list.appendChild(br);
+  list.appendChild(confirmBtn('Delete note','Click again to delete',()=>{ta.value='';noteText='';save()}));
+  list.appendChild(el('div','note','Ctrl+Enter saves. The note belongs to the whole site and shows up as a reminder when you visit it.'));
+  setTimeout(()=>ta.focus(),0);
+}
+function renderNotes(list){
+  const hd=el('div','hd');hd.appendChild(el('span',null,'Notes'));
+  const x=el('button',null,'×');x.onclick=()=>{panel='tabs';render()};hd.append(x);list.appendChild(hd);
+  if(S.notes===undefined){S.notes=[];post({cmd:'notes-list'})}
+  const n=S.notes||[];
+  if(!n.length)list.appendChild(el('div','note','No notes yet. Click the ✎ button next to the address bar while on a site.'));
+  n.forEach(([h,prev])=>{
+    const r=el('div','row');r.append(badge({url:'https://'+h}));
+    const t=el('span','t',h);const pv=el('span',null,taskGlyphs(prev));pv.style.cssText='color:var(--muted);font-size:11px;margin-left:6px';t.appendChild(pv);
+    r.appendChild(t);r.onclick=()=>post({cmd:'note-get',host:h});list.appendChild(r);
+  });
+}
 const CK=['accent','bg','side','text'];
 const PRESETS=[
  ['Paper',{accent:'#b45309',bg:'#fbf6ec',side:'#f1e9d8',text:'#3b3226'}],
@@ -152,10 +335,32 @@ function applyColors(c){
 applyColors(window.__C);
 function render(){
   applyColors(S.settings&&S.settings.colors);
-  if(panel==='settings'&&$('list').contains(document.activeElement))return;
+  if(S.rename){renaming=S.rename;S.rename=0}
+  if((panel==='settings'||panel==='note'||panel==='site'||(panel==='tabs'&&renaming))&&$('list').contains(document.activeElement))return;
   document.body.classList.toggle('folded',S.sw===0);
   if(S.settings&&S.settings.theme)document.documentElement.dataset.theme=S.settings.theme;
   if(!S.editor)$('editor').style.display='none';
+  $('notebtn').classList.toggle('on',!!S.has_note);
+  $('sitebtn').classList.toggle('on',!!S.site_mode&&S.site_mode!=='default');
+  const rm=$('remind');
+  if(S.reminder){
+    rm.replaceChildren();rm.style.display='block';
+    rm.appendChild(el('div',null)).append(document.createTextNode('Note for '),el('b',null,S.reminder.host));
+    rm.appendChild(el('div','txt',taskGlyphs(S.reminder.text)));
+    const bt=el('div','btns');
+    const o=el('button',null,'Open note');o.onclick=()=>post({cmd:'note-get',host:S.reminder.host});
+    const d=el('button',null,'Dismiss');d.onclick=()=>post({cmd:'remind-dismiss'});
+    bt.append(o,d);rm.appendChild(bt);
+  }else rm.style.display='none';
+  const ub=$('upd');
+  if(S.update&&S.update.ready&&dismissedUpdate!==S.update.ready){
+    ub.replaceChildren();ub.style.display='block';
+    ub.appendChild(el('div',null,'Lumen '+S.update.ready+' is ready.'));
+    const bt=el('div','btns');
+    const go=el('button',null,'Restart now');go.onclick=()=>post({cmd:'update-apply'});
+    const later=el('button',null,'Later');later.onclick=()=>{dismissedUpdate=S.update.ready;render()};
+    bt.append(go,later);ub.appendChild(bt);
+  }else ub.style.display='none';
   const ask=$('ask');
   if(S.ask){
     ask.replaceChildren();ask.style.display='block';
@@ -179,22 +384,39 @@ function render(){
       const p=el('div','pin'+(t.id===S.active?' act':''));p.title=t.title||t.url;p.appendChild(badge(t));
       p.onclick=()=>post({cmd:'select',id:t.id});
       p.onauxclick=e=>{if(e.button===1)post({cmd:'close',id:t.id})};
-      p.oncontextmenu=e=>{e.preventDefault();post({cmd:'pin',id:t.id})};
+      p.oncontextmenu=e=>showMenu(e,tabMenu(t));
       pins.appendChild(p);
     }
-    for(const t of S.tabs.filter(t=>!t.pinned)){
+    const mkRow=(t,indent)=>{
       const r=el('div','row'+(t.id===S.active?' act':'')+(t.sleeping?' sleep':'')+(t.private?' priv':''));
+      if(indent)r.style.marginLeft='14px';
       r.appendChild(badge(t));r.appendChild(el('span','t',t.title||pretty(t.url)||'New tab'));
       const pb=el('button','b','◦');pb.title='Pin';pb.onclick=e=>{e.stopPropagation();post({cmd:'pin',id:t.id})};
       const cb=el('button','b','×');cb.title='Close';cb.onclick=e=>{e.stopPropagation();post({cmd:'close',id:t.id})};
       r.append(pb,cb);r.onclick=()=>post({cmd:'select',id:t.id});
       r.onauxclick=e=>{if(e.button===1)post({cmd:'close',id:t.id})};
-      list.appendChild(r);
+      r.oncontextmenu=e=>showMenu(e,tabMenu(t));
+      return r;
+    };
+    for(const g of (S.groups||[])){
+      const members=S.tabs.filter(t=>!t.pinned&&t.group===g.id);
+      if(!members.length)continue;
+      list.appendChild(groupHeader(g,members));
+      if(!g.collapsed)members.forEach(t=>list.appendChild(mkRow(t,true)));
     }
+    S.tabs.filter(t=>!t.pinned&&!t.group).forEach(t=>list.appendChild(mkRow(t,false)));
   }else if(panel==='settings'){
     renderSettings(list);
   }else if(panel==='scripts'){
     renderScripts(list);
+  }else if(panel==='decks'){
+    renderDecks(list);
+  }else if(panel==='site'){
+    renderSite(list);
+  }else if(panel==='note'){
+    renderNote(list);
+  }else if(panel==='notes'){
+    renderNotes(list);
   }else{
     const hd=el('div','hd');hd.appendChild(el('span',null,panel==='history'?'History':'Bookmarks'));
     const f=el('input');f.placeholder='filter';f.value=filter;f.oninput=()=>{filter=f.value;renderPanelItems()};
@@ -279,9 +501,27 @@ function renderSettings(list){
     r.append(i,el('span',null,label));list.appendChild(r);
   });
   const rs=el('button','wide','Reset colors');rs.onclick=()=>post({cmd:'set',key:'colors',value:null});list.appendChild(rs);
+  const tn=el('input','pwin');tn.placeholder='Theme name';tn.value='My theme';tn.maxLength=40;tn.style.cssText='display:block;width:calc(100% - 12px);margin:6px 6px 2px;border:1px solid var(--line);border-radius:6px;padding:5px 7px;background:var(--field);color:var(--text);outline:none';
+  list.appendChild(tn);
+  const ex=el('button','wide','Export theme to a file');ex.onclick=()=>post({cmd:'theme-export',name:tn.value,colors:cur});list.appendChild(ex);
+  const fi=el('input');fi.type='file';fi.accept='.json,application/json';fi.style.display='none';
+  fi.onchange=()=>{const f=fi.files[0];if(!f)return;if(f.size>8000){window.toast('That does not look like a Lumen theme');fi.value='';return}
+    const r=new FileReader();r.onload=()=>post({cmd:'theme-import',text:String(r.result)});r.readAsText(f);fi.value=''};
+  const im=el('button','wide','Import theme from a file');im.onclick=()=>fi.click();list.appendChild(im);list.appendChild(fi);
+  list.appendChild(el('div','note','Exporting saves a small .json file in your Downloads folder that you can send to anyone. Importing only reads colors; it cannot run anything.'));
+  list.appendChild(el('div','sec','Site looks'));
+  list.appendChild(el('div','note','Your per-site dark mode and custom colors (the ◐ button).'));
+  const se1=el('button','wide','Export my site looks');se1.onclick=()=>post({cmd:'sites-export'});list.appendChild(se1);
+  const fs=el('input');fs.type='file';fs.accept='.json,application/json';fs.style.display='none';
+  fs.onchange=()=>{const f=fs.files[0];if(!f)return;if(f.size>200000){window.toast('That does not look like a Lumen site looks file');fs.value='';return}
+    const r=new FileReader();r.onload=()=>post({cmd:'sites-import',text:String(r.result)});r.readAsText(f);fs.value=''};
+  const si=el('button','wide','Import site looks');si.onclick=()=>fs.click();list.appendChild(si);list.appendChild(fs);
+  list.appendChild(confirmBtn('Reset all site looks','Click again to reset every site',()=>post({cmd:'sites-reset'})));
   list.appendChild(el('div','sec','Options'));
-  opt('Block ads and trackers','Off by default. Script-level blocking; reloads this tab when changed.','adblock',st.adblock);
+  opt('Block ads and trackers','Off by default. Blocks known ad and tracker servers before they load; reloads this tab when changed.','adblock',st.adblock);
   opt('Allow risky downloads','Lets .exe, .msi, .bat, .ps1 and similar save without being blocked.','risky',st.allow_risky_downloads);
+  opt('Force dark mode on websites','Inverts light pages everywhere. Change one site with the ◐ button next to the address bar. Can slow very heavy pages.','force_dark',st.force_dark);
+  opt('Show my site notes when I visit','Pops a reminder in the sidebar when a site has a note.','notes_banner',st.notes_banner);
   opt('Memory saver mode (restart needed)','Squeezes the web engine harder. Caps the JS heap near 256 MB, which can slow or break heavy sites.','low_memory',st.low_memory);
   list.appendChild(el('div','sec','Search engine'));
   const se=el('select');
@@ -306,12 +546,20 @@ function renderSettings(list){
     const u=el('div','unlock');const i=el('input');i.type='password';i.placeholder='new password';i.autocomplete='off';
     const b=el('button',null,'Set');b.onclick=()=>{if(i.value){post({cmd:'setpw',pw:i.value});i.value=''}};u.append(i,b);list.appendChild(u);
   }
+  list.appendChild(el('div','sec','Updates'));
+  const up=S.update||{};
+  list.appendChild(el('div','note','Lumen '+(up.version||'')+(up.status?'  ·  '+up.status:'')));
+  list.lastChild.style.paddingLeft='6px';
+  opt('Update automatically','Checks GitHub every few hours, downloads a signed update and installs it next time Lumen starts.','auto_update',st.auto_update);
+  const uc=el('button','wide','Check for updates now');uc.onclick=()=>post({cmd:'update-check'});list.appendChild(uc);
+  if(up.ready){const ua=el('button','wide','Restart to install '+up.ready);ua.onclick=()=>post({cmd:'update-apply'});list.appendChild(ua)}
+  if(up.configured===false)list.appendChild(el('div','note','Updates are not set up in this build yet. See the README section "Publishing updates".'));
   list.appendChild(el('div','sec','Clear data'));
   if(S.locked)list.appendChild(unlockBox('Locked. Unlock to clear data.'));
   list.appendChild(confirmBtn('Clear cache, cookies and site data','Click again: this signs you out of sites',()=>post({cmd:'clear',what:'site'})));
   list.appendChild(confirmBtn('Clear history','Click again to clear history',()=>post({cmd:'clearhist'})));
   list.appendChild(confirmBtn('Erase everything','Click again: erases ALL browser data',()=>post({cmd:'clear',what:'all'})));
-  list.appendChild(el('div','note','Erase everything also removes history, bookmarks, hidden elements and open tabs. Your settings stay. Private tabs never store anything.'));
+  list.appendChild(el('div','note','Erase everything also removes history, bookmarks, notes, decks, hidden elements and open tabs. Your settings stay. Private tabs never store anything.'));
 }
 function renderPanelItems(){
   const box=$('items');if(!box)return;box.replaceChildren();
@@ -361,6 +609,10 @@ $('rel').onclick=()=>post({cmd:'reload'});$('star').onclick=()=>post({cmd:'bookm
 $('fold').onclick=()=>post({cmd:'fold'});$('new').onclick=()=>post({cmd:'new'});
 $('priv').onclick=()=>post({cmd:'private'});
 $('hist').onclick=()=>{panel=panel==='history'?'tabs':'history';filter='';render()};
+$('sitebtn').onclick=()=>post({cmd:'site-get'});
+$('notebtn').onclick=()=>post({cmd:'note-get',host:''});
+$('decks').onclick=()=>{panel=panel==='decks'?'tabs':'decks';render();if(panel==='decks')post({cmd:'decks-list'})};
+$('notes').onclick=()=>{panel=panel==='notes'?'tabs':'notes';render();if(panel==='notes')post({cmd:'notes-list'})};
 $('scr').onclick=()=>{panel=panel==='scripts'?'tabs':'scripts';filter='';render();if(panel==='scripts')post({cmd:'script-list'})};
 $('set').onclick=()=>{panel=panel==='settings'?'tabs':'settings';render()};
 $('bms').onclick=()=>{panel=panel==='bookmarks'?'tabs':'bookmarks';filter='';render()};
