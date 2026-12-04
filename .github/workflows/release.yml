@@ -1,0 +1,31 @@
+# Push a tag like v0.2.0 (matching the version in Cargo.toml) to build, sign and publish a release.
+name: release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check Cargo.toml version matches the tag
+        shell: pwsh
+        run: |
+          $v = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          if ("v$v" -ne "${{ github.ref_name }}") { throw "Cargo.toml says $v but the tag is ${{ github.ref_name }}" }
+      - name: Build
+        run: cargo build --release --locked
+      - name: Sign
+        shell: pwsh
+        env:
+          LUMEN_SIGNING_KEY: ${{ secrets.LUMEN_SIGNING_KEY }}
+        run: |
+          python -m pip install cryptography
+          python tools/sign_release.py target/release/lumen.exe "${{ github.ref_name }}"
+      - name: Publish release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "${{ github.ref_name }}" target/release/lumen.exe target/release/lumen.exe.sig --title "Lumen ${{ github.ref_name }}" --generate-notes
