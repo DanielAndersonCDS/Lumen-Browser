@@ -10,7 +10,12 @@ wry = "0.57"
 serde_json = "1"
 dirs = "6"
 sha2 = "0.10"
-ed25519-dalek = { version = "2", default-features = false }
+ed25519-dalek = { version = "3", default-features = false }
+chacha20poly1305 = "0.11.0"
+argon2 = "0.6.0"
+zeroize = "1.9.2"
+getrandom = "0.4"
+ureq = { version = "3", default-features = false, features = ["native-tls-no-default"] }
 pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
 
 [target.'cfg(windows)'.dependencies]
@@ -27,3 +32,13 @@ codegen-units = 1
 panic = "abort"
 overflow-checks = true
 strip = true
+
+# Password hashing and encryption are slow in unoptimised builds; keep these fast even in `cargo run`/`cargo test`.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3
+[profile.dev.package.chacha20]
+opt-level = 3
+[profile.dev.package.poly1305]
+opt-level = 3

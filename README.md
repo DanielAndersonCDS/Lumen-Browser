@@ -27,6 +27,8 @@ The binary is `target\release\lumen.exe`. Lumen opens no console window in any b
 | Ctrl+Y / Ctrl+Shift+B | history / bookmarks panel |
 | Ctrl+B | fold the sidebar away |
 | Ctrl+, | settings |
+| Ctrl+Shift+L | fill the saved login for this site (or open the password manager) |
+| Ctrl+Shift+E | split view on / off |
 | Ctrl+Shift+R | reading mode (press again to leave) |
 | Ctrl+Shift+H | hide an element on this site for good (click it; Esc cancels) |
 | Ctrl+Shift+U | restore everything hidden on this site |
@@ -41,7 +43,7 @@ Right-click a pinned tab to unpin it. Middle-click closes a tab.
 - Background tabs unused for 15 minutes are put to sleep (webview dropped, title and URL kept).
 - While a page is showing, the browser's own UI layer shrinks to just the sidebar, so the page isn't drawn over a second full-window layer.
 - Hidden tabs also ask WebView2 to trim their memory (Windows).
-- Favicons are just the icon file each site already publishes (no icon service, no extra library); private tabs never show them. No extensions, no sync, no telemetry, no update service, no background threads except one 60 s timer.
+- Tab icons are fetched by Lumen itself (https only, no cookies, 24 KB max, never a private or local address, redirects checked at every hop), cached in `icons.json` (150 sites), and handed to the sidebar as small embedded images. Private tabs fetch and store nothing. No extensions, no sync, no telemetry. The only background work is a 60-second timer and an update check every 6 hours (switch it off in Settings).
 - Release profile: size-optimised, LTO, stripped, panic=abort.
 
 ## Files (in %LOCALAPPDATA%\Lumen)
@@ -51,6 +53,22 @@ Right-click a pinned tab to unpin it. Middle-click closes a tab.
 ## Colors (Settings > Colors)
 
 For people who don't want to touch files: pick a preset (Paper, Ocean, Forest, Rose, Graphite, Neon) or set four colors yourself with the color pickers: accent, background, sidebar, text. Everything else (borders, hover, muted text) is worked out from those. Changes show live. Lumen refuses color combinations that are hard to read (so you can't lock yourself out of the UI), and **Reset colors** goes back to the default. Websites keep their own colors; use Theme for the light/dark preference sites see. The choice is saved in `settings.json` under `colors` (delete that line to reset by hand).
+
+## Passwords (built-in password manager)
+
+The **Passwords** button opens your vault. First time: choose a master password (10+ characters). **It cannot be recovered**; forget it and the vault is gone. Full details and limits are in [SECURITY.md](SECURITY.md).
+
+- **Storage:** one encrypted file, `%LOCALAPPDATA%\Lumen\vault.json` (plus `vault.json.bak`, the previous version). Argon2id (64 MiB, 3 passes) turns the master password into a key; XChaCha20-Poly1305 encrypts everything, including site names and usernames. The key settings are bound into the authentication tag, so any change to the file or its settings makes it refuse to open (tested). Back it up by copying the file.
+- **Locking:** locks itself after 1, 5, 10 (default), 30 or 60 idle minutes (Settings), on **Lock**, and when Lumen closes. After 3 wrong master passwords it refuses attempts for 5 seconds, doubling up to 5 minutes. Unlocked logins live in memory only, in buffers that are wiped.
+- **Saving after you sign up or sign in:** when you submit a login form on an https page (normal tab), Lumen asks *Save / Not now / Never here*. In Settings you can switch on **Save new logins automatically**: then a brand-new login is added silently (with a small notice) while the vault is unlocked. A *changed* password is always asked about, and nothing is ever saved on private tabs or http pages. If the vault is locked, the prompt lets you type the master password right there.
+- **Filling:** only when you press **Fill** (or Ctrl+Shift+L), only on an https page in a normal tab, and only when the page's address equals the saved site (a leading `www.` is ignored; no subdomain guessing). It never presses the sign-in button. When a login page is detected the sidebar offers the matching logins.
+- **Managing:** search, add, edit, delete, show, copy username or password (the clipboard is cleared after 20 seconds), generate a random password (choose length and character types), import a CSV from Chrome, Edge or Bitwarden, change the master password, delete the vault.
+
+Honest limits: this is a simple local vault, not a full password service. No sync between PCs, no phone app, no breach alerts, no recovery. A page's own scripts can see a password once it is filled in (true of every password manager), which is why filling is manual and exact-host. Malware running as you can read memory or log keystrokes while the vault is unlocked. For your most valuable accounts, a dedicated manager such as Bitwarden or KeePassXC with two-factor sign-in is still the safer choice.
+
+## Split view
+
+**Ctrl+Shift+E**, the **◫** button, or right-click a tab > *Open beside current tab*. Two pages show side by side; click a page (or the colored bar above it) to work in it, and the address bar follows. **Swap sides** and **Exit split** are in the sidebar. Choosing another tab replaces the page in the active side. Closing either tab ends the split. With one tab open, Ctrl+Shift+E opens a new blank tab beside it.
 
 ## Site looks: force dark mode and your own site colors
 
@@ -123,6 +141,8 @@ Theme, ad blocker on/off, memory saver, scripts, unlock password, search engine 
 Lumen has no built-in password manager. After clearing cookies, sign back in with whatever password manager you already use (a desktop app or your phone).
 
 ## Security
+
+A written review with findings, fixes and known limits is in [SECURITY.md](SECURITY.md); `cargo audit` is clean for the Windows build.
 
 - **Pages can't drive the browser.** Web pages can post messages to the browser, so every tab message must carry a per-launch random secret that only the real key handler knows, come from the visible tab, and be a known shortcut. Synthetic (script-made) key and click events are ignored.
 - **Only http and https.** Typed addresses, restored sessions, history and page navigations are limited to http/https (plus about:blank and blob: for downloads). `file:`, `javascript:`, `data:` and app-launching schemes are refused.

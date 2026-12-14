@@ -4,9 +4,11 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod adblock;
+mod icons;
 mod scripts;
 mod store;
 mod update;
+mod vault;
 
 use serde_json::{json, Value};
 use std::{
@@ -43,6 +45,10 @@ static READER_JS: &str = include_str!("../assets/reader.js");
 static PICKER_JS: &str = include_str!("../assets/picker.js");
 static FAVICON_JS: &str = include_str!("../assets/favicon.js");
 static SITELOOK_JS: &str = include_str!("../assets/sitelook.js");
+static PM_JS: &str = include_str!("../assets/pm.js");
+static FILL_JS: &str = include_str!("../assets/fill.js");
+const SPLIT_GAP: f64 = 6.0;
+const SPLIT_TOP: f64 = 6.0;
 // Recent real pop-up windows (window.open with a size), for the limiter.
 static POPUPS: std::sync::Mutex<Vec<Instant>> = std::sync::Mutex::new(Vec::new());
 static ICON_PNG: &[u8] = include_bytes!("../assets/icon-96.png");
@@ -58,17 +64,31 @@ const UI_URL: &str = "http://lumen.localhost/ui.html";
 const UI_URL_NIX: &str = "lumen://localhost/ui.html";
 
 // Strict policy for the browser's own UI page: nothing external, no network.
-const UI_CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; font-src 'self'; connect-src 'none'; img-src 'self' https: http: data:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
+const UI_CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; font-src 'self'; connect-src 'none'; img-src 'self' data:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
 
 // Files that run code when opened. Blocked from auto-saving unless settings.json allows it.
 const RISKY_EXT: &[&str] = &[
     "exe", "msi", "msix", "msixbundle", "appx", "bat", "cmd", "com", "scr", "pif", "ps1", "psm1", "vbs", "vbe",
     "js", "jse", "wsf", "wsh", "hta", "lnk", "jar", "reg", "dll", "cpl", "msp", "gadget", "inf", "url", "vhd", "vhdx",
+    "scf", "msc", "chm", "application", "appref-ms", "settingcontent-ms", "library-ms", "search-ms", "diagcab", "iso", "img",
+    "xll", "wll", "sct", "ws", "msh", "msh1", "msh2", "mshxml", "ps1xml", "ps2", "ps2xml", "psc1", "psc2", "mst", "ade", "adp",
+    "cer", "crt", "pfx", "sys", "drv", "ocx", "vb", "vbscript", "docm", "xlsm", "pptm", "dotm", "xlam", "ppam", "iqy", "slk",
 ];
+
+/// True for names that would run code. Windows ignores trailing dots and spaces ("a.exe." is "a.exe") and ":" starts an
+/// alternate data stream, so those are normalised or refused before the extension is looked at.
+fn risky_name(name: &str) -> bool {
+    if name.contains(':') {
+        return true;
+    }
+    let n = name.trim_end_matches(['.', ' ']).to_ascii_lowercase();
+    let ext = Path::new(&n).extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
+    RISKY_EXT.contains(&ext.as_str())
+}
 
 const TAB_KEYS: &[&str] = &[
     "address", "new", "private", "close", "reopen", "next", "prev", "bookmark", "history", "bookmarks", "fold",
-    "reader", "hide", "unhide", "settings", "tab1", "tab2", "tab3", "tab4", "tab5", "tab6", "tab7", "tab8", "tab9",
+    "reader", "hide", "unhide", "settings", "fill", "split", "tab1", "tab2", "tab3", "tab4", "tab5", "tab6", "tab7", "tab8", "tab9",
 ];
 
 // Same flags for every webview (WebView2 requires that when sharing a profile).
@@ -156,6 +176,7 @@ enum Ev {
     Open(String),
     Toast(String),
     Update(update::Outcome),
+    Icon(String, Option<String>),
     Tick,
 }
 
@@ -166,10 +187,16 @@ struct Tab {
     pinned: bool,
     private: bool,
     loading: bool,
-    icon: String,
     group: u64,
     used: Instant,
     wv: Option<WebView>,
+}
+
+struct PmPending {
+    tab: u64,
+    host: String,
+    user: String,
+    pass: zeroize::Zeroizing<String>,
 }
 
 struct Group {
@@ -223,6 +250,23 @@ struct App {
     reminder: Option<(u64, String)>,
     sites: serde_json::Map<String, Value>,
     force_dark: bool,
+    vault: Option<vault::Vault>,
+    pm_exists: bool,
+    pm_last: Instant,
+    pm_fails: u32,
+    pm_lock_until: Option<Instant>,
+    pm_lock_secs: u64,
+    pm_autolock: u64,
+    pm_auto: bool,
+    pick_token: String,
+    icons: HashMap<String, String>,
+    icon_order: Vec<String>,
+    icon_busy: Vec<String>,
+    pm_field: Option<u64>,
+    pm_pending: Option<PmPending>,
+    pm_never: Vec<String>,
+    pm_offer: bool,
+    split: Option<(u64, u64)>,
     update_repo: String,
     update_status: String,
     update_ready: Option<String>,
@@ -338,6 +382,18 @@ fn valid_site_cfg(v: &Value) -> Option<Value> {
     }
 }
 
+/// Turns what a person typed (a URL or a bare host) into the host a login is saved under.
+fn norm_site(s: &str) -> Option<String> {
+    let t = s.trim().to_ascii_lowercase();
+    let h = if t.contains("://") { url_host_of(&t)? } else { t.split(['/', '?', '#']).next()?.split(':').next()?.to_string() };
+    let h = h.strip_prefix("www.").map(String::from).unwrap_or(h);
+    (host_ok(&h) && (h.contains('.') || h == "localhost")).then_some(h)
+}
+
+fn url_host_of(url: &str) -> Option<String> {
+    adblock::url_host(url)
+}
+
 fn note_host(url: &str) -> String {
     let h = host_of(url).to_ascii_lowercase();
     h.strip_prefix("www.").map(String::from).unwrap_or(h)
@@ -345,11 +401,6 @@ fn note_host(url: &str) -> String {
 
 fn host_ok(h: &str) -> bool {
     !h.is_empty() && h.len() <= 253 && h.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == ':')
-}
-
-fn icon_ok(u: &str) -> bool {
-    let l = u.to_ascii_lowercase();
-    u.len() <= 2048 && (l.starts_with("https://") || l.starts_with("http://") || l.starts_with("data:image/"))
 }
 
 fn safe_url(u: &str) -> bool {
@@ -455,9 +506,9 @@ fn make_view(
         })
         .with_download_started_handler(move |_url, path| {
             let Some(name) = path.file_name().map(|n| n.to_owned()) else { return false };
-            let ext = Path::new(&name).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-            if !allow_risky && RISKY_EXT.contains(&ext.as_str()) {
-                let _ = p_dlb.send_event(Ev::Toast(format!("Blocked .{ext} download. Set allow_risky_downloads in settings.json to permit")));
+            let shown = name.to_string_lossy().into_owned();
+            if !allow_risky && risky_name(&shown) {
+                let _ = p_dlb.send_event(Ev::Toast(format!("Blocked {shown}: files like this can run code. Set allow_risky_downloads in settings.json to permit")));
                 return false;
             }
             *path = unique_path(&dl, &name);
@@ -490,8 +541,34 @@ impl App {
         rect(self.sw, 0.0, w - self.sw, h)
     }
 
+    fn split_other(&self, id: u64) -> Option<u64> {
+        match self.split {
+            Some((l, r)) if id == l => Some(r),
+            Some((l, r)) if id == r => Some(l),
+            _ => None,
+        }
+    }
+
+    /// (left x, right x, pane width, top) in logical pixels.
+    fn split_geo(&self) -> Option<(f64, f64, f64, f64)> {
+        self.split?;
+        let (w, _) = self.size();
+        let pw = ((w - self.sw - SPLIT_GAP) / 2.0).max(1.0);
+        Some((self.sw, self.sw + pw + SPLIT_GAP, pw, SPLIT_TOP))
+    }
+
     fn layout(&self) {
         let (w, h) = self.size();
+        if let (Some((l, r)), Some((xl, xr, pw, top)), false) = (self.split, self.split_geo(), self.editor) {
+            let _ = self.ui.set_bounds(rect(0.0, 0.0, w, h));
+            for (id, x) in [(l, xl), (r, xr)] {
+                if let Some(v) = self.tabs.iter().find(|t| t.id == id).and_then(|t| t.wv.as_ref()) {
+                    let _ = v.set_bounds(rect(x, top, pw, h - top));
+                    let _ = v.set_visible(true);
+                }
+            }
+            return;
+        }
         let page = self.tabs.iter().find(|t| t.id == self.active).map(|t| t.wv.is_some()).unwrap_or(false) && !self.editor;
         let ui_rect = if !page {
             rect(0.0, 0.0, w, h)
@@ -505,6 +582,13 @@ impl App {
             if let Some(v) = &t.wv {
                 let _ = v.set_bounds(self.content_rect());
                 let _ = v.set_visible(!self.editor);
+            }
+        }
+        if self.editor {
+            if let Some(o) = self.split_other(self.active) {
+                if let Some(v) = self.tabs.iter().find(|t| t.id == o).and_then(|t| t.wv.as_ref()) {
+                    let _ = v.set_visible(false);
+                }
             }
         }
     }
@@ -748,6 +832,8 @@ impl App {
         s.push('\n');
         s.push_str(&FAVICON_JS.replace("__NONCE__", &self.nonce));
         s.push('\n');
+        s.push_str(&PM_JS.replace("__NONCE__", &self.nonce));
+        s.push('\n');
         s.push_str(&SITELOOK_JS.replace("__SITECFG__", &json!({"force": self.force_dark, "sites": self.sites}).to_string()));
         if let Some(a) = &self.adblock {
             s.push('\n');
@@ -791,14 +877,25 @@ impl App {
         if !self.tabs.iter().any(|t| t.id == id) {
             return;
         }
+        if let Some((l, r)) = self.split {
+            if id != l && id != r {
+                let old = self.active;
+                self.split = if old == l { Some((id, r)) } else if old == r { Some((l, id)) } else { None };
+            }
+        }
         self.active = id;
         self.picking = None;
         self.editor = false;
         self.ensure(id);
+        let other = self.split_other(id);
+        if let Some(o) = other {
+            self.ensure(o);
+        }
         for t in &self.tabs {
             if let Some(v) = &t.wv {
-                let _ = v.set_visible(t.id == id);
-                set_mem(v, t.id != id);
+                let vis = t.id == id || Some(t.id) == other;
+                let _ = v.set_visible(vis);
+                set_mem(v, !vis);
             }
         }
         self.layout();
@@ -826,12 +923,16 @@ impl App {
         }
         let id = self.next;
         self.next += 1;
-        self.tabs.push(Tab { id, url: url.into(), title: String::new(), pinned: false, private, loading: false, icon: String::new(), group: 0, used: Instant::now(), wv: None });
+        self.tabs.push(Tab { id, url: url.into(), title: String::new(), pinned: false, private, loading: false, group: 0, used: Instant::now(), wv: None });
         self.select(id);
     }
 
     fn close(&mut self, id: u64) {
         let Some(i) = self.tabs.iter().position(|t| t.id == id) else { return };
+        let in_split = self.split.map(|(l, r)| id == l || id == r).unwrap_or(false);
+        if in_split {
+            self.split = None;
+        }
         let t = self.tabs.remove(i);
         if !t.private && !t.url.is_empty() {
             self.closed.push((t.url, t.title));
@@ -846,6 +947,9 @@ impl App {
         } else if self.active == id {
             let n = self.tabs[i.min(self.tabs.len() - 1)].id;
             self.select(n);
+        } else if in_split {
+            let a = self.active;
+            self.select(a);
         } else {
             self.dirty_session = true;
             self.push();
@@ -905,6 +1009,36 @@ impl App {
 
     fn toast(&self, msg: &str) {
         self.eval_ui(&format!("toast({})", json!(msg)));
+    }
+
+    // ---- favicons (fetched here, never by the UI page) ----------------------
+
+    fn icon_msg(&mut self, id: u64, v: &Value) {
+        if v.get("n").and_then(|n| n.as_str()) != Some(self.nonce.as_str()) {
+            return;
+        }
+        let Some(u) = v.get("u").and_then(|x| x.as_str()) else { return };
+        let Some(t) = self.tabs.iter().find(|t| t.id == id) else { return };
+        if t.private {
+            return;
+        }
+        let lower = host_of(&t.url).to_ascii_lowercase();
+        let host = lower.strip_prefix("www.").unwrap_or(&lower).to_string();
+        if host.is_empty() || self.icons.contains_key(&host) || self.icon_busy.contains(&host) || self.icon_busy.len() >= 4 {
+            return;
+        }
+        self.icon_busy.push(host.clone());
+        let (u, p) = (u.to_string(), self.proxy.clone());
+        std::thread::spawn(move || {
+            let _ = p.send_event(Ev::Icon(host, icons::fetch(&u).ok()));
+        });
+    }
+
+    fn clear_icons(&mut self) {
+        self.icons.clear();
+        self.icon_order.clear();
+        let _ = std::fs::remove_file(store::dir().join("icons.json"));
+        self.eval_ui("S.icons={};render()");
     }
 
     // ---- tab groups and decks ---------------------------------------------
@@ -999,7 +1133,7 @@ impl App {
                     .iter()
                     .filter(|t| t.group == gid && safe_url(&t.url))
                     .take(100)
-                    .map(|t| json!({"url": t.url, "title": t.title, "icon": t.icon}))
+                    .map(|t| json!({"url": t.url, "title": t.title}))
                     .collect();
                 if tabs.is_empty() {
                     self.toast("Nothing to save: the group's tabs have no pages yet");
@@ -1043,7 +1177,6 @@ impl App {
                         pinned: false,
                         private: false,
                         loading: false,
-                        icon: t.get("icon").and_then(|x| x.as_str()).filter(|i| icon_ok(i)).unwrap_or("").into(),
                         group: g,
                         used: Instant::now(),
                         wv: None,
@@ -1276,8 +1409,456 @@ impl App {
         }
     }
 
+    // ---- split view ------------------------------------------------------
+
+    fn focus_pane(&mut self, id: u64) {
+        if self.active == id || self.split_other(self.active) != Some(id) {
+            return;
+        }
+        self.active = id;
+        self.picking = None;
+        if let Some(t) = self.tab(id) {
+            t.used = Instant::now();
+        }
+        self.update_title();
+        self.dirty_session = true;
+        self.push();
+    }
+
+    fn split_exit(&mut self) {
+        if self.split.take().is_some() {
+            let id = self.active;
+            self.select(id);
+        }
+    }
+
+    fn split_with(&mut self, other: u64) {
+        let cur = self.active;
+        if cur == other || !self.tabs.iter().any(|t| t.id == other) {
+            return;
+        }
+        self.split = Some((cur, other));
+        self.select(other);
+    }
+
+    fn split_toggle(&mut self) {
+        if self.split.is_some() {
+            self.split_exit();
+            return;
+        }
+        let cur = self.active;
+        let i = self.tabs.iter().position(|t| t.id == cur).unwrap_or(0);
+        let n = self.tabs.len();
+        let next = (1..n).map(|k| &self.tabs[(i + k) % n]).find(|t| !t.pinned || n < 3).map(|t| t.id);
+        match next {
+            Some(o) => self.split_with(o),
+            None => {
+                self.new_tab("", false);
+                let nid = self.active;
+                self.split = Some((cur, nid));
+                self.select(nid);
+            }
+        }
+    }
+
+    fn split_cmd(&mut self, cmd: &str, v: &Value) {
+        match cmd {
+            "split-open" => {
+                let id = v.get("id").and_then(|x| x.as_u64()).unwrap_or(0);
+                self.split_with(id);
+            }
+            "split-toggle" => self.split_toggle(),
+            "split-exit" => self.split_exit(),
+            "split-swap" => {
+                if let Some((l, r)) = self.split {
+                    self.split = Some((r, l));
+                    self.layout();
+                    self.push();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // ---- password manager ---------------------------------------------------
+
+    fn pm_host(&self) -> String {
+        vault::host_key(&host_of(&self.active_url()))
+    }
+
+    fn pm_normal_tab(&self) -> bool {
+        self.tabs.iter().find(|t| t.id == self.active).map(|t| !t.private).unwrap_or(false)
+    }
+
+    fn pm_state(&self) -> Value {
+        let host = self.pm_host();
+        let matches: Vec<Value> = if self.pm_normal_tab() {
+            self.vault.as_ref().map(|v| v.for_host(&host).into_iter().take(4).map(|e| json!({"id": e.id, "user": e.user})).collect()).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let save = self.pm_pending.as_ref().filter(|p| p.tab == self.active).map(|p| {
+            let update = self.vault.as_ref().map(|v| v.for_host(&p.host).iter().any(|e| e.user == p.user)).unwrap_or(false);
+            json!({"host": p.host, "user": p.user, "update": update, "locked": self.vault.is_none()})
+        });
+        json!({"exists": self.pm_exists, "unlocked": self.vault.is_some(), "field": self.pm_field == Some(self.active), "matches": matches, "save": save})
+    }
+
+    /// After 3 wrong master passwords the vault refuses attempts for 5 s, doubling each time up to 5 minutes.
+    fn pm_throttled(&mut self) -> bool {
+        if let Some(t) = self.pm_lock_until {
+            let now = Instant::now();
+            if now < t {
+                let left = (t - now).as_secs() + 1;
+                self.toast(&format!("Too many wrong tries. Wait {left} seconds"));
+                return true;
+            }
+            self.pm_lock_until = None;
+        }
+        false
+    }
+
+    fn pm_wrong(&mut self) {
+        self.pm_fails += 1;
+        if self.pm_fails >= 3 {
+            self.pm_lock_secs = if self.pm_lock_secs == 0 { 5 } else { (self.pm_lock_secs * 2).min(300) };
+            self.pm_lock_until = Some(Instant::now() + Duration::from_secs(self.pm_lock_secs));
+            self.toast(&format!("Wrong master password. Locked out for {} seconds", self.pm_lock_secs));
+        } else {
+            self.toast("Wrong master password");
+        }
+    }
+
+    fn pm_good(&mut self) {
+        self.pm_fails = 0;
+        self.pm_lock_secs = 0;
+        self.pm_last = Instant::now();
+    }
+
+    fn pm_unlock(&mut self, pw: &str) -> bool {
+        if self.pm_throttled() {
+            return false;
+        }
+        let Ok(file) = std::fs::read_to_string(vault::path()) else {
+            self.toast("No vault file was found");
+            return false;
+        };
+        match vault::Vault::open(&file, pw) {
+            Ok(v) => {
+                self.vault = Some(v);
+                self.pm_good();
+                true
+            }
+            Err(e) => {
+                if e.starts_with("Wrong") {
+                    self.pm_wrong();
+                } else {
+                    self.toast(&e);
+                }
+                false
+            }
+        }
+    }
+
+    /// Checks the master password without changing what is unlocked.
+    fn pm_verify(&mut self, pw: &str) -> bool {
+        if self.pm_throttled() {
+            return false;
+        }
+        let ok = std::fs::read_to_string(vault::path()).ok().and_then(|f| vault::Vault::open(&f, pw).ok()).is_some();
+        if ok {
+            self.pm_good();
+        } else {
+            self.pm_wrong();
+        }
+        ok
+    }
+
+    fn pm_need(&self) -> bool {
+        if self.vault.is_none() {
+            self.toast("Unlock the vault first");
+            return false;
+        }
+        true
+    }
+
+    fn pm_persist(&mut self) {
+        if let Some(v) = &self.vault {
+            if let Err(e) = vault::save(v) {
+                self.toast(&e);
+            }
+        }
+        self.pm_last = Instant::now();
+    }
+
+    fn pm_list_push(&self, q: &str) {
+        let Some(v) = &self.vault else {
+            self.eval_ui("S.pmlist=[];render()");
+            return;
+        };
+        let q = q.to_ascii_lowercase();
+        let host = self.pm_host();
+        let mut rows: Vec<&vault::Entry> = v.entries.iter().filter(|e| q.is_empty() || e.site.contains(&q) || e.user.to_ascii_lowercase().contains(&q)).collect();
+        rows.sort_by(|a, b| (&a.site, &a.user).cmp(&(&b.site, &b.user)));
+        let list: Vec<Value> = rows.iter().take(300).map(|e| json!({"id": e.id, "site": e.site, "user": e.user, "note": !e.note.is_empty(), "match": e.site == host})).collect();
+        self.eval_ui(&format!("S.pmlist={};S.pmcount={};render()", json!(list), v.entries.len()));
+    }
+
+    /// Adds or updates one login in memory (the caller saves).
+    fn pm_apply(&mut self, site: &str, user: &str, pass: &str, note: &str, id: Option<u64>) -> Result<(), String> {
+        let Some(site) = norm_site(site) else { return Err("Enter a website such as example.com".into()) };
+        let Some(v) = self.vault.as_mut() else { return Err("Unlock the vault first".into()) };
+        let target = id.or_else(|| v.for_host(&site).into_iter().find(|e| e.user == user).map(|e| e.id));
+        match target {
+            Some(id) => v.update(id, &site, user, pass, note),
+            None => v.add(&site, user, pass, note).map(|_| ()),
+        }
+    }
+
+    fn pm_capture(&mut self, tab: u64, user: String, pass: String) {
+        if !self.pm_exists || !self.pm_offer || pass.is_empty() || pass.chars().count() > 1024 {
+            return;
+        }
+        let Some(t) = self.tabs.iter().find(|t| t.id == tab) else { return };
+        if t.private || !t.url.to_ascii_lowercase().starts_with("https://") {
+            return;
+        }
+        let host = vault::host_key(&host_of(&t.url));
+        let user: String = user.chars().filter(|c| !c.is_control()).take(200).collect();
+        if host.is_empty() || self.pm_never.contains(&host) {
+            return;
+        }
+        // 0 = new login, 1 = same login with a different password, 2 = already saved
+        let status = self.vault.as_ref().map(|v| match v.for_host(&host).into_iter().find(|e| e.user == user) {
+            Some(e) if e.pass.as_str() == pass => 2,
+            Some(_) => 1,
+            None => 0,
+        });
+        match status {
+            Some(2) => return,
+            Some(0) if self.pm_auto => {
+                // The optional "save new logins automatically" setting: new logins only, never an overwrite.
+                match self.pm_apply(&host, &user, &pass, "", None) {
+                    Ok(()) => {
+                        self.pm_persist();
+                        self.toast(&format!("Saved the login for {host} to your vault (you can turn this off in Settings)"));
+                        return;
+                    }
+                    Err(e) => self.toast(&e),
+                }
+            }
+            _ => {}
+        }
+        self.pm_pending = Some(PmPending { tab, host, user, pass: zeroize::Zeroizing::new(pass) });
+        self.push();
+    }
+
+    fn pm_fill(&mut self, id: u64) {
+        if !self.pm_need() {
+            return;
+        }
+        if !self.pm_normal_tab() {
+            self.toast("Not filling passwords in a private tab");
+            return;
+        }
+        let url = self.active_url();
+        if !url.to_ascii_lowercase().starts_with("https://") {
+            self.toast("Not filling on an unencrypted (http) page");
+            return;
+        }
+        let host = self.pm_host();
+        let Some(e) = self.vault.as_ref().and_then(|v| v.get(id)) else { return };
+        if e.site != host {
+            self.toast(&format!("That login is for {}, not this page", e.site));
+            return;
+        }
+        let js = zeroize::Zeroizing::new(FILL_JS.replace("__U__", &json!(e.user).to_string()).replace("__P__", &json!(e.pass.as_str()).to_string()));
+        self.pm_last = Instant::now();
+        if let Some(view) = self.active_view() {
+            let p = self.proxy.clone();
+            let _ = view.evaluate_script_with_callback(&js, move |r| {
+                let msg = if r.contains("\"p\":true") {
+                    "Filled. Check the page, then sign in"
+                } else if r.contains("\"u\":true") {
+                    "Filled the username. Continue to the password step, then fill again"
+                } else {
+                    "No login fields found on this page"
+                };
+                let _ = p.send_event(Ev::Toast(msg.into()));
+            });
+        }
+    }
+
+    fn pm_cmd(&mut self, cmd: &str, v: &Value) {
+        let s = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
+        let id = v.get("id").and_then(|x| x.as_u64()).unwrap_or(0);
+        match cmd {
+            "pm-create" => {
+                if self.pm_exists {
+                    self.toast("A vault already exists");
+                    return;
+                }
+                match vault::Vault::create(&s("pw"), vault::KDF_M, vault::KDF_T, vault::KDF_P).and_then(|vl| vault::save(&vl).map(|_| vl)) {
+                    Ok(vl) => {
+                        self.vault = Some(vl);
+                        self.pm_exists = true;
+                        self.pm_good();
+                        self.toast("Vault created. The master password cannot be recovered");
+                        self.pm_list_push("");
+                    }
+                    Err(e) => self.toast(&e),
+                }
+                self.push();
+            }
+            "pm-unlock" => {
+                if self.pm_unlock(&s("pw")) {
+                    self.pm_list_push("");
+                }
+                self.push();
+            }
+            "pm-lock" => {
+                self.vault = None;
+                self.pm_pending = None;
+                self.eval_ui("S.pmlist=undefined;S.pmshow=null;pmFormClose()");
+                self.toast("Vault locked");
+                self.push();
+            }
+            "pm-list" => {
+                if self.pm_need() {
+                    self.pm_last = Instant::now();
+                    self.pm_list_push(&s("q"));
+                }
+            }
+            "pm-copy" | "pm-reveal" | "pm-open" => {
+                if !self.pm_need() {
+                    return;
+                }
+                self.pm_last = Instant::now();
+                let what = s("what");
+                let Some(e) = self.vault.as_ref().and_then(|vl| vl.get(id)) else { return };
+                let js = zeroize::Zeroizing::new(match cmd {
+                    "pm-reveal" => format!("pmReveal({},{})", id, json!(e.pass.as_str())),
+                    "pm-open" => format!("pmFormOpen({})", json!({"id": e.id, "site": e.site, "user": e.user, "pass": e.pass.as_str(), "note": e.note})),
+                    _ if what == "user" => format!("pmCopy({},'username')", json!(e.user)),
+                    _ => format!("pmCopy({},'password')", json!(e.pass.as_str())),
+                });
+                self.eval_ui(&js);
+            }
+            "pm-fill" => self.pm_fill(id),
+            "pm-generate" => {
+                let n = v.get("len").and_then(|x| x.as_u64()).unwrap_or(20) as usize;
+                let b = |k: &str, d: bool| v.get(k).and_then(|x| x.as_bool()).unwrap_or(d);
+                match vault::generate(n, b("lower", true), b("upper", true), b("digits", true), b("symbols", true)) {
+                    Ok(p) => self.eval_ui(&format!("pmGenerated({})", json!(p))),
+                    Err(e) => self.toast(&e),
+                }
+            }
+            "pm-add" | "pm-edit" => {
+                if !self.pm_need() {
+                    return;
+                }
+                let target = (cmd == "pm-edit" && id != 0).then_some(id);
+                match self.pm_apply(&s("site"), &s("user"), &s("pass"), &s("note"), target) {
+                    Ok(()) => {
+                        self.pm_persist();
+                        self.eval_ui("pmFormClose()");
+                        self.toast("Saved");
+                        self.pm_list_push("");
+                    }
+                    Err(e) => self.toast(&e),
+                }
+            }
+            "pm-delete" => {
+                if !self.pm_need() {
+                    return;
+                }
+                if let Some(vl) = self.vault.as_mut() {
+                    vl.delete(id);
+                }
+                self.pm_persist();
+                self.pm_list_push("");
+                self.push();
+            }
+            "pm-save" => {
+                if self.vault.is_none() {
+                    let pw = s("pw");
+                    if pw.is_empty() || !self.pm_unlock(&pw) {
+                        self.push();
+                        return;
+                    }
+                }
+                let Some(p) = self.pm_pending.take() else { return };
+                match self.pm_apply(&p.host, &p.user, p.pass.as_str(), "", None) {
+                    Ok(()) => {
+                        self.pm_persist();
+                        self.toast("Saved to your vault");
+                    }
+                    Err(e) => self.toast(&e),
+                }
+                self.pm_list_push("");
+                self.push();
+            }
+            "pm-never" => {
+                if let Some(p) = self.pm_pending.take() {
+                    if !self.pm_never.contains(&p.host) && self.pm_never.len() < 500 {
+                        self.pm_never.push(p.host.clone());
+                        self.save_settings();
+                    }
+                }
+                self.push();
+            }
+            "pm-dismiss" => {
+                self.pm_pending = None;
+                self.push();
+            }
+            "pm-import" => {
+                if !self.pm_need() {
+                    return;
+                }
+                let mut n = 0;
+                for r in v.get("rows").and_then(|x| x.as_array()).into_iter().flatten().take(3000) {
+                    let g = |k: &str| r.get(k).and_then(|x| x.as_str()).unwrap_or("");
+                    if self.pm_apply(g("site"), g("user"), g("pass"), g("note"), None).is_ok() {
+                        n += 1;
+                    }
+                }
+                self.pm_persist();
+                self.toast(&format!("Imported {n} logins. Delete the CSV file you imported from"));
+                self.pm_list_push("");
+            }
+            "pm-change" => {
+                if !self.pm_need() || !self.pm_verify(&s("old")) {
+                    return;
+                }
+                match self.vault.as_mut().map(|vl| vl.change_master(&s("new"))) {
+                    Some(Ok(())) => {
+                        self.pm_persist();
+                        self.toast("Master password changed");
+                    }
+                    Some(Err(e)) => self.toast(&e),
+                    None => {}
+                }
+            }
+            "pm-delete-vault" => {
+                if !self.pm_verify(&s("pw")) {
+                    return;
+                }
+                let p = vault::path();
+                let _ = std::fs::remove_file(p.with_extension("json.bak"));
+                let _ = std::fs::remove_file(&p);
+                self.vault = None;
+                self.pm_exists = false;
+                self.pm_pending = None;
+                self.eval_ui("S.pmlist=undefined");
+                self.toast("Vault deleted");
+                self.push();
+            }
+            _ => {}
+        }
+    }
+
     fn settings_json(&self) -> Value {
-        json!({"search": self.search, "sleep_minutes": self.sleep_min, "adblock": self.adblock.is_some(), "allow_risky_downloads": self.allow_risky, "theme": theme_name(), "low_memory": LOW_MEM.load(Ordering::Relaxed), "scripts_enabled": self.scripts_on, "script_prompt": self.script_prompt, "colors": self.colors, "notes_banner": self.notes_banner, "force_dark": self.force_dark, "auto_update": self.auto_update, "update_repo": self.update_repo})
+        json!({"search": self.search, "sleep_minutes": self.sleep_min, "adblock": self.adblock.is_some(), "allow_risky_downloads": self.allow_risky, "theme": theme_name(), "low_memory": LOW_MEM.load(Ordering::Relaxed), "scripts_enabled": self.scripts_on, "script_prompt": self.script_prompt, "colors": self.colors, "notes_banner": self.notes_banner, "force_dark": self.force_dark, "auto_update": self.auto_update, "update_repo": self.update_repo, "pm_offer": self.pm_offer, "pm_never": self.pm_never, "pm_auto": self.pm_auto, "vault_autolock": self.pm_autolock})
     }
 
     fn save_settings(&self) {
@@ -1333,6 +1914,24 @@ impl App {
                     }
                 },
             },
+            "vault_autolock" => {
+                if let Some(m) = val.and_then(|x| x.as_u64()).filter(|m| [1, 5, 10, 30, 60].contains(m)) {
+                    self.pm_autolock = m;
+                }
+            }
+            "pm_auto" => {
+                if let Some(b) = val.and_then(|x| x.as_bool()) {
+                    self.pm_auto = b;
+                }
+            }
+            "pm_offer" => {
+                if let Some(b) = val.and_then(|x| x.as_bool()) {
+                    self.pm_offer = b;
+                    if !b {
+                        self.pm_pending = None;
+                    }
+                }
+            }
             "auto_update" => {
                 if let Some(b) = val.and_then(|x| x.as_bool()) {
                     self.auto_update = b;
@@ -1412,6 +2011,7 @@ impl App {
                 self.hidden.clear();
                 self.closed.clear();
                 scripts::erase_all();
+                self.clear_icons();
                 self.notes.clear();
                 self.decks.clear();
                 self.groups.clear();
@@ -1438,9 +2038,9 @@ impl App {
         let tabs: Vec<Value> = self
             .tabs
             .iter()
-            .map(|t| json!({"id": t.id, "title": t.title, "url": t.url, "pinned": t.pinned, "private": t.private, "loading": t.loading, "icon": t.icon, "group": t.group, "sleeping": t.wv.is_none() && !t.url.is_empty()}))
+            .map(|t| json!({"id": t.id, "title": t.title, "url": t.url, "pinned": t.pinned, "private": t.private, "loading": t.loading, "group": t.group, "sleeping": t.wv.is_none() && !t.url.is_empty()}))
             .collect();
-        let s = json!({"tabs": tabs, "active": self.active, "bm": self.bm, "sw": self.sw, "settings": self.settings_json(), "update": {"version": update::CURRENT, "status": self.update_status, "ready": self.update_ready, "configured": update::configured(&self.update_repo)}, "editor": self.editor, "groups": self.groups.iter().map(|g| json!({"id": g.id, "name": g.name, "color": g.color, "collapsed": g.collapsed})).collect::<Vec<_>>(), "rename": self.rename_group.replace(0), "has_note": self.notes.contains_key(&note_host(&self.active_url())), "site_mode": self.sites.get(&note_host(&self.active_url())).and_then(|s| s.get("mode")).and_then(|m| m.as_str()).unwrap_or("default"), "reminder": self.reminder.as_ref().filter(|r| r.0 == self.active).and_then(|r| self.notes.get(&r.1).map(|n| json!({"host": r.1, "text": n.get("text").and_then(|x| x.as_str()).unwrap_or("").chars().take(200).collect::<String>()}))), "locked": self.locked(), "pw_set": self.pw_set, "ask": self.pending.iter().find(|p| p.0 == self.active).map(|p| json!({"name": p.1, "host": p.2}))});
+        let s = json!({"tabs": tabs, "active": self.active, "bm": self.bm, "sw": self.sw, "settings": self.settings_json(), "update": {"version": update::CURRENT, "status": self.update_status, "ready": self.update_ready, "configured": update::configured(&self.update_repo)}, "pm": self.pm_state(), "split": self.split.and_then(|(l, r)| self.split_geo().map(|(xl, xr, pw, top)| json!({"left": l, "right": r, "xl": xl, "xr": xr, "w": pw, "top": top}))), "editor": self.editor, "groups": self.groups.iter().map(|g| json!({"id": g.id, "name": g.name, "color": g.color, "collapsed": g.collapsed})).collect::<Vec<_>>(), "rename": self.rename_group.replace(0), "has_note": self.notes.contains_key(&note_host(&self.active_url())), "site_mode": self.sites.get(&note_host(&self.active_url())).and_then(|s| s.get("mode")).and_then(|m| m.as_str()).unwrap_or("default"), "reminder": self.reminder.as_ref().filter(|r| r.0 == self.active).and_then(|r| self.notes.get(&r.1).map(|n| json!({"host": r.1, "text": n.get("text").and_then(|x| x.as_str()).unwrap_or("").chars().take(200).collect::<String>()}))), "locked": self.locked(), "pw_set": self.pw_set, "ask": self.pending.iter().find(|p| p.0 == self.active).map(|p| json!({"name": p.1, "host": p.2}))});
         self.eval_ui(&format!("window.__s({})", s));
     }
 
@@ -1517,6 +2117,16 @@ impl App {
             "history" => self.panel("history"),
             "bookmarks" => self.panel("bookmarks"),
             "settings" => self.panel("settings"),
+            "split" => self.split_toggle(),
+            "fill" => {
+                let host = self.pm_host();
+                let id = self.vault.as_ref().and_then(|v| v.for_host(&host).first().map(|e| e.id));
+                match (&self.vault, id) {
+                    (Some(_), Some(id)) => self.pm_fill(id),
+                    (Some(_), None) => self.toast("No saved login for this site"),
+                    _ => self.panel("pm"),
+                }
+            }
             "fold" => {
                 self.sw = if self.sw == 0.0 { SIDEBAR_W } else { 0.0 };
                 self.layout();
@@ -1528,10 +2138,12 @@ impl App {
                 }
             }
             "hide" => {
+                let token = random_nonce();
                 if let Some(v) = self.active_view() {
-                    let _ = v.evaluate_script(PICKER_JS);
+                    let _ = v.evaluate_script(&PICKER_JS.replace("__TOKEN__", &token));
                     let _ = v.focus();
                     self.picking = Some(self.active);
+                    self.pick_token = token;
                 }
             }
             "unhide" => {
@@ -1559,18 +2171,30 @@ impl App {
     /// Messages from web pages. A page can post anything to window.ipc, so only a
     /// secret-nonce key message from the visible tab, or a hide-save while the picker is armed, is honoured.
     fn tab_ipc(&mut self, id: u64, v: &Value) {
-        if v.get("cmd").and_then(|c| c.as_str()) == Some("icon") {
-            let ok = v.get("n").and_then(|n| n.as_str()) == Some(self.nonce.as_str());
-            let url = v.get("url").and_then(|x| x.as_str()).unwrap_or("");
-            if ok && icon_ok(url) {
-                if let Some(t) = self.tab(id) {
-                    if !t.private && t.icon != url {
-                        t.icon = url.to_string();
-                        self.dirty_session = true;
-                        self.push();
-                    }
-                }
+        let nonce_ok = v.get("n").and_then(|n| n.as_str()) == Some(self.nonce.as_str());
+        match v.get("cmd").and_then(|c| c.as_str()).unwrap_or("") {
+            "pm-seen" if nonce_ok => {
+                self.pm_field = Some(id);
+                self.push();
+                return;
             }
+            "pm-captured" if nonce_ok => {
+                let g = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
+                self.pm_capture(id, g("user"), g("pass"));
+                return;
+            }
+            "focus" if nonce_ok => {
+                self.focus_pane(id);
+                return;
+            }
+            _ => {}
+        }
+        // In split view a key press in the other pane switches to it first.
+        if self.split_other(self.active) == Some(id) && nonce_ok && v.get("cmd").and_then(|c| c.as_str()) == Some("key") {
+            self.focus_pane(id);
+        }
+        if v.get("cmd").and_then(|c| c.as_str()) == Some("icon") {
+            self.icon_msg(id, v);
             return;
         }
         if id != self.active {
@@ -1584,8 +2208,9 @@ impl App {
                     self.key(combo);
                 }
             }
-            "hide-save" if self.picking == Some(id) => {
+            "hide-save" if self.picking == Some(id) && !self.pick_token.is_empty() && v.get("t").and_then(|x| x.as_str()) == Some(self.pick_token.as_str()) => {
                 self.picking = None;
+                self.pick_token.clear();
                 let sel = v.get("sel").and_then(|x| x.as_str()).unwrap_or("").to_string();
                 let host = host_of(&self.active_url());
                 if !host.is_empty() && safe_selector(&sel) {
@@ -1606,6 +2231,7 @@ impl App {
         let id = v.get("id").and_then(|x| x.as_u64()).unwrap_or(0);
         match v.get("cmd").and_then(|c| c.as_str()).unwrap_or("") {
             "ready" => {
+                self.eval_ui(&format!("S.icons={};render()", json!(self.icons)));
                 self.push();
                 self.push_hist();
                 self.select(self.active);
@@ -1657,6 +2283,7 @@ impl App {
             }
             "fold" => self.key("fold"),
             "clearhist" => {
+                self.clear_icons();
                 self.hist.clear();
                 self.dirty_hist = true;
                 self.push_hist();
@@ -1724,6 +2351,8 @@ impl App {
                     Err(e) => self.toast(&e),
                 }
             }
+            c if c.starts_with("pm-") => self.pm_cmd(c, v),
+            c if c.starts_with("split") => self.split_cmd(c, v),
             c if c.starts_with("theme-") => self.theme_cmd(c, v),
             c if c.starts_with("site") => self.site_cmd(c, v),
             c if c.starts_with("script-") => self.script_cmd(c, v),
@@ -1754,6 +2383,19 @@ impl App {
                 }
             }
             Ev::Toast(m) => self.eval_ui(&format!("toast({})", json!(m))),
+            Ev::Icon(host, uri) => {
+                self.icon_busy.retain(|h| h != &host);
+                if let Some(uri) = uri {
+                    if self.icon_order.len() >= 150 {
+                        let old = self.icon_order.remove(0);
+                        self.icons.remove(&old);
+                    }
+                    self.icon_order.push(host.clone());
+                    self.icons.insert(host.clone(), uri.clone());
+                    store::save("icons.json", &json!(self.icons));
+                    self.eval_ui(&format!("S.icons[{}]={};render()", json!(host), json!(uri)));
+                }
+            }
             Ev::Update(o) => {
                 match o {
                     update::Outcome::UpToDate => self.update_status = "You're up to date".into(),
@@ -1792,9 +2434,6 @@ impl App {
             Ev::Load(id, started, url) => {
                 let mut record = None;
                 if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
-                    if started && host_of(&t.url) != host_of(&url) {
-                        t.icon.clear();
-                    }
                     t.loading = started;
                     if !url.is_empty() && url != "about:blank" {
                         t.url = url.clone();
@@ -1805,6 +2444,15 @@ impl App {
                 }
                 if started && self.reminder.as_ref().map(|r| r.0 == id).unwrap_or(false) {
                     self.reminder = None;
+                }
+                if started {
+                    if self.pm_field == Some(id) {
+                        self.pm_field = None;
+                    }
+                    let new_host = note_host(&url);
+                    if self.pm_pending.as_ref().map(|p| p.tab == id && p.host != new_host).unwrap_or(false) {
+                        self.pm_pending = None;
+                    }
                 }
                 if !started {
                     self.run_scripts(id, &url);
@@ -1824,10 +2472,17 @@ impl App {
             }
             Ev::Tick => {
                 let active = self.active;
+                let partner = self.split_other(active);
                 let after = self.sleep_after;
                 let mut slept = false;
+                if self.vault.is_some() && self.pm_last.elapsed() > Duration::from_secs(self.pm_autolock.max(1) * 60) {
+                    self.vault = None; // auto-lock after 10 idle minutes
+                    self.pm_pending = None;
+                    self.eval_ui("S.pmlist=undefined;S.pmshow=null;pmFormClose()");
+                    slept = true;
+                }
                 for t in self.tabs.iter_mut() {
-                    if t.id != active && t.wv.is_some() && t.used.elapsed() > after {
+                    if t.id != active && Some(t.id) != partner && t.wv.is_some() && t.used.elapsed() > after {
                         t.wv = None; // frees the renderer process for this tab
                         t.loading = false;
                         slept = true;
@@ -1851,7 +2506,7 @@ impl App {
         if self.dirty_session {
             let list: Vec<&Tab> = self.tabs.iter().filter(|t| !t.private && !t.url.is_empty()).collect();
             let active = list.iter().position(|t| t.id == self.active).unwrap_or(0);
-            let tabs: Vec<Value> = list.iter().map(|t| json!({"url": t.url, "title": t.title, "pinned": t.pinned, "icon": t.icon, "group": t.group})).collect();
+            let tabs: Vec<Value> = list.iter().map(|t| json!({"url": t.url, "title": t.title, "pinned": t.pinned, "group": t.group})).collect();
             let groups: Vec<Value> = self.groups.iter().map(|g| json!({"id": g.id, "name": g.name, "color": g.color, "collapsed": g.collapsed})).collect();
             store::save("session.json", &json!({"active": active, "tabs": tabs, "groups": groups}));
             self.dirty_session = false;
@@ -1918,6 +2573,8 @@ fn main() {
                 .header("Content-Type", mime)
                 .header("Content-Security-Policy", UI_CSP)
                 .header("X-Content-Type-Options", "nosniff")
+                .header("X-Frame-Options", "DENY")
+                .header("Referrer-Policy", "no-referrer")
                 .body(body)
                 .unwrap()
         })
@@ -1927,6 +2584,10 @@ fn main() {
         .with_background_color(bg_color())
         .with_focused(true)
         .with_ipc_handler(move |req| {
+            // Only the browser's own page may command the browser (not any frame or page that ends up inside this webview).
+            if !req.uri().to_string().starts_with(UI_ORIGIN) {
+                return;
+            }
             if let Ok(v) = serde_json::from_str::<Value>(req.body()) {
                 let _ = p_ipc.send_event(Ev::Ui(v));
             }
@@ -1990,6 +2651,23 @@ fn main() {
         reminder: None,
         sites: store::load("sites.json").as_object().map(|o| o.iter().filter_map(|(h, c)| host_ok(h).then(|| valid_site_cfg(c).map(|c| (h.clone(), c))).flatten()).filter(|(_, c)| c.get("mode").and_then(|m| m.as_str()) != Some("default")).collect()).unwrap_or_default(),
         force_dark: settings.get("force_dark").and_then(|v| v.as_bool()).unwrap_or(false),
+        vault: None,
+        pm_exists: vault::exists(),
+        pm_last: Instant::now(),
+        pm_fails: 0,
+        pm_lock_until: None,
+        pm_lock_secs: 0,
+        pm_autolock: settings.get("vault_autolock").and_then(|v| v.as_u64()).filter(|m| [1, 5, 10, 30, 60].contains(m)).unwrap_or(10),
+        pm_auto: settings.get("pm_auto").and_then(|v| v.as_bool()).unwrap_or(false),
+        pick_token: String::new(),
+        icons: store::load("icons.json").as_object().map(|o| o.iter().filter_map(|(k, v)| v.as_str().filter(|u| u.starts_with("data:image/")).map(|u| (k.clone(), u.to_string()))).collect()).unwrap_or_default(),
+        icon_order: Vec::new(),
+        icon_busy: Vec::new(),
+        pm_field: None,
+        pm_pending: None,
+        pm_never: settings.get("pm_never").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().filter(|h| host_ok(h)).map(String::from)).collect()).unwrap_or_default(),
+        pm_offer: settings.get("pm_offer").and_then(|v| v.as_bool()).unwrap_or(true),
+        split: None,
         update_repo: update_repo.clone(),
         update_status: String::new(),
         update_ready: None,
@@ -2036,7 +2714,6 @@ fn main() {
                 pinned: t.get("pinned").and_then(|x| x.as_bool()).unwrap_or(false),
                 private: false,
                 loading: false,
-                icon: t.get("icon").and_then(|x| x.as_str()).filter(|i| icon_ok(i)).unwrap_or("").into(),
                 group: t.get("group").and_then(|x| x.as_u64()).filter(|g| groups.iter().any(|gg| gg.id == *g)).unwrap_or(0),
                 used: Instant::now(),
                 wv: None,
@@ -2048,7 +2725,7 @@ fn main() {
     if app.tabs.is_empty() {
         let id = app.next;
         app.next += 1;
-        app.tabs.push(Tab { id, url: String::new(), title: String::new(), pinned: false, private: false, loading: false, icon: String::new(), group: 0, used: Instant::now(), wv: None });
+        app.tabs.push(Tab { id, url: String::new(), title: String::new(), pinned: false, private: false, loading: false, group: 0, used: Instant::now(), wv: None });
         restored_active = 0;
     }
     app.active = app.tabs[restored_active.min(app.tabs.len() - 1)].id;
@@ -2137,6 +2814,26 @@ mod tests {
         assert!(valid_site_cfg(&low).is_none());
         let inj = json!({"mode": "custom", "bg": "red;}body{display:none", "text": "#000000", "link": "#0000ff"});
         assert!(valid_site_cfg(&inj).is_none());
+    }
+
+    #[test]
+    fn risky_download_names() {
+        for n in ["setup.exe", "SETUP.EXE", "a.exe.", "a.exe  ", "run.ps1", "x.lnk", "macro.docm", "photo.png:evil.exe", "a.txt:hidden", "disk.iso", "task.js"] {
+            assert!(risky_name(n), "{n} must be blocked");
+        }
+        for n in ["photo.png", "report.pdf", "notes.txt", "archive.zip", "song.mp3", "noextension"] {
+            assert!(!risky_name(n), "{n} must be allowed");
+        }
+    }
+
+    #[test]
+    fn login_sites_are_normalised() {
+        assert_eq!(norm_site("https://www.Example.com/login?x=1").as_deref(), Some("example.com"));
+        assert_eq!(norm_site("example.com/path").as_deref(), Some("example.com"));
+        assert_eq!(norm_site("accounts.example.com:8443").as_deref(), Some("accounts.example.com"));
+        assert_eq!(norm_site("localhost").as_deref(), Some("localhost"));
+        assert!(norm_site("").is_none() && norm_site("not a host").is_none() && norm_site("com").is_none());
+        assert!(norm_site("javascript:alert(1)").is_none());
     }
 
     #[test]

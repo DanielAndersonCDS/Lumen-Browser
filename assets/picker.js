@@ -29,7 +29,7 @@
     e.preventDefault();e.stopPropagation();
     const t=e.target;t.classList.remove('__lh');
     const s=sel(t);done();t.style.display='none';
-    window.ipc.postMessage(JSON.stringify({cmd:'hide-save',sel:s}));
+    window.ipc.postMessage(JSON.stringify({cmd:'hide-save',sel:s,t:'__TOKEN__'}));
   };
   const kd=e=>{if(e.key==='Escape'){e.preventDefault();done()}};
   addEventListener('mouseover',mv,true);addEventListener('click',ck,true);addEventListener('keydown',kd,true);

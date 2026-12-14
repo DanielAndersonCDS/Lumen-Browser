@@ -84,6 +84,26 @@ input[type=color]{width:34px;height:26px;padding:0;border:1px solid var(--line);
 #upd{background:var(--accent-bg);border:1px solid var(--accent);border-radius:8px;padding:8px;display:none}
 #upd .btns{display:flex;gap:4px;margin-top:6px}
 #upd .btns button{flex:1;border:1px solid var(--line);background:var(--field);padding:4px 2px}
+#splitbar,#pmfill,#pmsave{background:var(--accent-bg);border:1px solid var(--line);border-radius:8px;padding:8px;display:none}
+#pmsave{border-color:var(--accent)}
+#splitbar .btns,#pmfill .btns,#pmsave .btns{display:flex;gap:4px;margin-top:6px;flex-wrap:wrap}
+#splitbar .btns button,#pmfill .btns button,#pmsave .btns button{flex:1;border:1px solid var(--line);background:var(--field);padding:4px 6px}
+#pmsave input{width:100%;margin-top:6px;border:1px solid var(--line);border-radius:6px;padding:5px 7px;background:var(--field);color:var(--text);outline:none}
+.pane{position:fixed;top:0;height:6px;border-radius:3px 3px 0 0;display:none;cursor:pointer;z-index:2}
+.row.insplit{box-shadow:inset 2px 0 var(--accent)}
+#splitbtn.on{color:var(--accent)}
+#pmform{position:fixed;left:0;top:0;bottom:0;width:var(--sw);background:var(--side);border-right:1px solid var(--line);display:none;flex-direction:column;gap:6px;padding:10px;z-index:8;overflow:auto}
+.pwin{width:100%;border:1px solid var(--line);border-radius:6px;padding:5px 7px;background:var(--field);color:var(--text);outline:none;font:inherit;user-select:text;-webkit-user-select:text}
+.pwin:focus{border-color:var(--accent)}
+.prow{display:flex;gap:4px}.prow button{border:1px solid var(--line);background:var(--field);padding:4px 7px}
+.pmrow{border:1px solid var(--line);border-radius:8px;padding:6px 8px;margin:3px 0;background:var(--field)}
+.pmrow.match{border-color:var(--accent)}
+.pmrow .s{font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pmrow .u{color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pmrow .pw{font-family:inherit;word-break:break-all;margin-top:3px;background:var(--hover);border-radius:5px;padding:2px 5px;user-select:text;-webkit-user-select:text}
+.pmrow .acts{display:flex;gap:2px;flex-wrap:wrap;margin-top:4px}
+.pmrow .acts button{border:1px solid var(--line);padding:2px 6px;font-size:11px}
+.pmrow .acts button.danger{color:#ef4444}
 #remind{background:var(--accent-bg);border:1px solid var(--line);border-left:3px solid var(--accent);border-radius:8px;padding:8px;display:none;white-space:pre-wrap;word-break:break-word}
 #remind b{font-weight:700}
 #remind .txt{margin:4px 0;max-height:96px;overflow:hidden;color:var(--text)}
@@ -121,18 +141,22 @@ body.folded #hint{left:0}
 <div id="side">
   <div class="bar">
     <button id="back" title="Back (Alt+Left)">←</button><button id="fwd" title="Forward (Alt+Right)">→</button>
-    <button id="rel" title="Reload (F5)">↻</button><button id="star" title="Bookmark (Ctrl+D)">☆</button><button id="notebtn" title="Note for this site">✎</button><button id="sitebtn" title="Look of this site: dark mode or your own colors">◐</button>
+    <button id="rel" title="Reload (F5)">↻</button><button id="star" title="Bookmark (Ctrl+D)">☆</button><button id="notebtn" title="Note for this site">✎</button><button id="splitbtn" title="Split view: two pages side by side (Ctrl+Shift+E)">◫</button><button id="sitebtn" title="Look of this site: dark mode or your own colors">◐</button>
     <span class="sp"></span><button id="fold" title="Fold sidebar (Ctrl+B)">⇤</button>
   </div>
   <div class="aw"><input id="addr" placeholder="Search or enter address" spellcheck="false" autocomplete="off"><div id="sug"></div></div>
   <div id="ask"></div>
   <div id="remind"></div>
   <div id="upd"></div>
+  <div id="splitbar"></div>
+  <div id="pmfill"></div>
+  <div id="pmsave"></div>
   <div id="pins"></div>
+  <input id="pmsearch" class="pwin" placeholder="Search passwords" autocomplete="off" style="display:none">
   <div id="list"></div>
   <div class="foot">
     <button id="new" title="New tab (Ctrl+T)">+ Tab</button><button id="priv" title="Private tab (Ctrl+Shift+N)">Private</button>
-    <button id="hist" title="History (Ctrl+Y)">History</button><button id="bms" title="Bookmarks (Ctrl+Shift+B)">Marks</button><button id="decks" title="Saved groups of tabs">Decks</button><button id="notes" title="All my site notes">Notes</button><button id="scr" title="Scripts">Scripts</button><button id="set" title="Settings (Ctrl+,)">Settings</button>
+    <button id="hist" title="History (Ctrl+Y)">History</button><button id="bms" title="Bookmarks (Ctrl+Shift+B)">Marks</button><button id="pmbtn" title="Password manager (Ctrl+Shift+L fills this site)">Passwords</button><button id="decks" title="Saved groups of tabs">Decks</button><button id="notes" title="All my site notes">Notes</button><button id="scr" title="Scripts">Scripts</button><button id="set" title="Settings (Ctrl+,)">Settings</button>
   </div>
 </div>
 <div id="hint"><div><img src="/icon.png" alt=""><h1>Lumen</h1><table>
@@ -143,12 +167,21 @@ body.folded #hint{left:0}
 <div id="editor"><div class="top"><input id="ename" placeholder="script name" maxlength="40" spellcheck="false"><button class="save" id="esave" title="Ctrl+S">Save</button><button id="edel">Delete</button><button id="eclose">Close</button></div>
 <textarea id="code" spellcheck="false"></textarea>
 <div class="tip">Runs after the page loads, only on sites named in // @match lines (no all-sites patterns). You approve each site first. Ctrl+S saves.</div></div>
+<div id="pmform"><div class="hd"><span id="pftitle">Login</span></div>
+<input id="pf_site" class="pwin" placeholder="Website, e.g. example.com" autocomplete="off">
+<input id="pf_user" class="pwin" placeholder="Username or email" autocomplete="off">
+<div class="prow"><input id="pf_pass" class="pwin" type="password" placeholder="Password" autocomplete="new-password"><button id="pf_show">Show</button></div>
+<div class="prow" style="flex-wrap:wrap;align-items:center"><label>Length <input id="pg_len" class="pwin" type="number" min="8" max="128" value="20" style="width:62px;display:inline-block"></label><label><input id="pg_lo" type="checkbox" checked>a-z</label><label><input id="pg_up" type="checkbox" checked>A-Z</label><label><input id="pg_di" type="checkbox" checked>0-9</label><label><input id="pg_sy" type="checkbox" checked>!@#</label></div>
+<button id="pf_gen" class="wide">Generate a strong password</button>
+<textarea id="pf_note" class="pwin" placeholder="Note (optional)" rows="2"></textarea>
+<div class="brow"><button id="pf_save">Save</button><button id="pf_cancel">Cancel</button></div></div>
+<div id="p1" class="pane"></div><div id="p2" class="pane"></div>
 <div id="menu"></div>
 <div id="toast"></div>
 <script>
 const $=id=>document.getElementById(id);
 const post=o=>window.ipc.postMessage(JSON.stringify(o));
-let S={tabs:[],active:0,bm:[],hist:[],sw:240,panel:'tabs'},panel='tabs',filter='',sel=-1,sugItems=[];
+let S={icons:{},tabs:[],active:0,bm:[],hist:[],sw:240,panel:'tabs'},panel='tabs',filter='',sel=-1,sugItems=[];
 const hue=s=>{let h=0;for(const c of s)h=(h*31+c.charCodeAt(0))%360;return h};
 const host=u=>{try{return new URL(u).hostname.replace(/^www\./,'')}catch(e){return u}};
 const pretty=u=>u.replace(/^https?:\/\//,'').replace(/^www\./,'').replace(/\/$/,'');
@@ -157,14 +190,14 @@ const badge=t=>{
   const bg='hsl('+hue(h)+' 55% 48%)';
   const letter=()=>{d.replaceChildren();d.style.background=bg;d.textContent=(h[0]||'?').toUpperCase()};
   if(t.loading){d.style.background=bg;const l=document.createElement('span');l.className='ld';d.appendChild(l)}
-  else if(t.icon&&!t.private){
+  else if(!t.private&&S.icons&&S.icons[h.toLowerCase()]){
     d.style.background='transparent';
-    const im=new Image();im.className='fav';im.referrerPolicy='no-referrer';im.decoding='async';im.alt='';
-    im.onerror=letter;im.src=t.icon;d.appendChild(im);
+    const im=new Image();im.className='fav';im.decoding='async';im.alt='';
+    im.onerror=letter;im.src=S.icons[h.toLowerCase()];d.appendChild(im);
   }else letter();
   return d};
 function el(tag,cls,txt){const e=document.createElement(tag);if(cls)e.className=cls;if(txt!=null)e.textContent=txt;return e}
-let renaming=0,noteHost='',noteText='',dismissedUpdate='';
+let pmFillSig='',pmSaveSig='',pmMore=false,clipT=0,renaming=0,noteHost='',noteText='',dismissedUpdate='';
 const taskGlyphs=t=>(t||'').replace(/^\[ \]/gm,'☐').replace(/^\[x\]/gim,'☑');
 function hideMenu(){$('menu').style.display='none'}
 function showMenu(e,items){
@@ -189,6 +222,8 @@ function tabMenu(t){
     it.push(['-']);
     it.push([t.pinned?'Unpin tab':'Pin tab',()=>post({cmd:'pin',id:t.id})]);
   }
+  if(S.split&&(t.id===S.split.left||t.id===S.split.right))it.push(['Exit split view',()=>post({cmd:'split-exit'})]);
+  else if(t.id!==S.active)it.push(['Open beside current tab (split view)',()=>post({cmd:'split-open',id:t.id})]);
   it.push(['Close tab',()=>post({cmd:'close',id:t.id}),'danger']);
   return it;
 }
@@ -215,6 +250,99 @@ function groupHeader(g,members){
   h.onclick=()=>{if(renaming!==g.id)post({cmd:'group-collapse',gid:g.id})};
   h.oncontextmenu=e=>showMenu(e,groupMenu(g));
   return h;
+}
+function pmCsvRows(text){
+  const rows=[];let row=[],cur='',q=false;
+  for(let i=0;i<text.length;i++){
+    const c=text[i];
+    if(q){if(c==='"'){if(text[i+1]==='"'){cur+='"';i++}else q=false}else cur+=c}
+    else if(c==='"')q=true;
+    else if(c===','){row.push(cur);cur=''}
+    else if(c==='\n'||c==='\r'){if(c==='\r'&&text[i+1]==='\n')i++;row.push(cur);cur='';if(row.some(x=>x))rows.push(row);row=[]}
+    else cur+=c;
+  }
+  row.push(cur);if(row.some(x=>x))rows.push(row);
+  return rows;
+}
+function pmImportText(text){
+  const rows=pmCsvRows(text);if(rows.length<2){window.toast('That file has no logins');return}
+  const h=rows[0].map(x=>x.trim().toLowerCase());
+  const pick=(...n)=>{for(const k of n){const i=h.indexOf(k);if(i>=0)return i}return -1};
+  const is=pick('url','origin','login_uri','website','site','web site','name'),iu=pick('username','login_username','user','login','email'),ip=pick('password','login_password','pass'),inn=pick('note','notes','extra');
+  if(is<0||ip<0){window.toast('Could not find the website and password columns');return}
+  const out=rows.slice(1,3001).map(r=>({site:r[is]||'',user:iu>=0?(r[iu]||''):'',pass:r[ip]||'',note:inn>=0?(r[inn]||''):''})).filter(r=>r.site&&r.pass);
+  post({cmd:'pm-import',rows:out});
+}
+window.pmCopy=(t,label)=>{
+  navigator.clipboard.writeText(t).then(()=>window.toast('Copied the '+label+'. Cleared from the clipboard in 20 seconds')).catch(()=>window.toast('Could not copy'));
+  clearTimeout(clipT);clipT=setTimeout(()=>{navigator.clipboard.writeText('').catch(()=>{})},20000);
+};
+let pmShowT=0;
+window.pmReveal=(id,pass)=>{S.pmshow={id,pass};clearTimeout(pmShowT);pmShowT=setTimeout(()=>{S.pmshow=null;render()},10000);render()};
+window.pmGenerated=p=>{$('pf_pass').value=p;$('pf_pass').type='text';$('pf_show').textContent='Hide'};
+window.pmFormOpen=e=>{
+  e=e||{};$('pftitle').textContent=e.id?'Edit login':'Add login';$('pmform').dataset.id=e.id||'';
+  $('pf_site').value=e.site||'';$('pf_user').value=e.user||'';$('pf_pass').value=e.pass||'';$('pf_pass').type='password';$('pf_show').textContent='Show';$('pf_note').value=e.note||'';
+  $('pmform').style.display='flex';$('pf_site').focus();
+};
+window.pmFormClose=()=>{const f=$('pmform');f.style.display='none';$('pf_pass').value='';$('pf_user').value='';$('pf_site').value='';$('pf_note').value='';f.dataset.id=''};
+$('pf_show').onclick=()=>{const p=$('pf_pass');const h=p.type==='password';p.type=h?'text':'password';$('pf_show').textContent=h?'Hide':'Show'};
+$('pf_gen').onclick=()=>post({cmd:'pm-generate',len:Number($('pg_len').value)||20,lower:$('pg_lo').checked,upper:$('pg_up').checked,digits:$('pg_di').checked,symbols:$('pg_sy').checked});
+$('pf_cancel').onclick=()=>window.pmFormClose();
+$('pf_save').onclick=()=>{const id=$('pmform').dataset.id;post({cmd:id?'pm-edit':'pm-add',id,site:$('pf_site').value,user:$('pf_user').value,pass:$('pf_pass').value,note:$('pf_note').value})};
+let pmQT=0;
+$('pmsearch').oninput=()=>{clearTimeout(pmQT);pmQT=setTimeout(()=>post({cmd:'pm-list',q:$('pmsearch').value}),150)};
+function pmOpened(){if(S.pm&&S.pm.unlocked){S.pmlist=undefined;post({cmd:'pm-list',q:''})}}
+function renderPm(list){
+  const pmS=S.pm||{};
+  const hd=el('div','hd');hd.appendChild(el('span',null,'Passwords'));
+  if(pmS.unlocked){const lk=el('button',null,'Lock');lk.onclick=()=>post({cmd:'pm-lock'});hd.appendChild(lk)}
+  const x=el('button',null,'×');x.onclick=()=>{panel='tabs';render()};hd.append(x);list.appendChild(hd);
+  if(!pmS.exists){
+    list.appendChild(el('div','note','Create a vault to keep your logins on this PC, encrypted with a master password. If you forget the master password your logins cannot be recovered.'));
+    list.lastChild.style.paddingLeft='6px';
+    const a=el('input','pwin');a.type='password';a.placeholder='Master password (10+ characters)';a.autocomplete='new-password';
+    const b=el('input','pwin');b.type='password';b.placeholder='Repeat it';b.autocomplete='new-password';b.style.marginTop='4px';
+    const go=el('button','wide','Create vault');
+    go.onclick=()=>{if(a.value.length<10){window.toast('Use at least 10 characters');return}if(a.value!==b.value){window.toast('The two passwords do not match');return}post({cmd:'pm-create',pw:a.value});a.value='';b.value=''};
+    list.append(a,b,go);return;
+  }
+  if(!pmS.unlocked){list.appendChild(el('div','note','The vault is locked.'));list.lastChild.style.paddingLeft='6px';
+    const i=el('input','pwin');i.type='password';i.placeholder='Master password';i.autocomplete='off';
+    const go=()=>{if(i.value){post({cmd:'pm-unlock',pw:i.value});i.value=''}};
+    i.onkeydown=e=>{if(e.key==='Enter')go()};const u=el('button','wide','Unlock');u.onclick=go;list.append(i,u);setTimeout(()=>i.focus(),0);return}
+  if(S.pmlist===undefined){S.pmlist=[];post({cmd:'pm-list',q:''})}
+  const add=el('button','wide','+ Add a login');add.onclick=()=>window.pmFormOpen({});list.appendChild(add);
+  const items=S.pmlist||[];
+  if(!items.length)list.appendChild(el('div','empty',($('pmsearch').value?'No matches':'No logins yet. They are offered for saving when you sign in to a site, or add one above.')));
+  items.forEach(e=>{
+    const r=el('div','pmrow'+(e.match?' match':''));
+    r.appendChild(el('div','s',e.site));r.appendChild(el('div','u',e.user||'(no username)'));
+    if(S.pmshow&&S.pmshow.id===e.id)r.appendChild(el('div','pw',S.pmshow.pass));
+    const ac=el('div','acts');
+    const btn=(l,fn,c)=>{const b=el('button',c||null,l);b.onclick=fn;ac.appendChild(b)};
+    if(e.match)btn('Fill',()=>post({cmd:'pm-fill',id:e.id}));
+    btn('User',()=>post({cmd:'pm-copy',id:e.id,what:'user'}));
+    btn('Pass',()=>post({cmd:'pm-copy',id:e.id,what:'pass'}));
+    btn('Show',()=>post({cmd:'pm-reveal',id:e.id}));
+    btn('Edit',()=>post({cmd:'pm-open',id:e.id}));
+    btn('Del',()=>{if(confirm('Delete the login for '+e.site+'?'))post({cmd:'pm-delete',id:e.id})},'danger');
+    r.appendChild(ac);list.appendChild(r);
+  });
+  const more=el('button','wide',pmMore?'Hide options':'More options');more.onclick=()=>{pmMore=!pmMore;render()};list.appendChild(more);
+  if(pmMore){
+    const fi=el('input');fi.type='file';fi.accept='.csv,text/csv';fi.style.display='none';
+    fi.onchange=()=>{const f=fi.files[0];if(!f)return;if(f.size>3000000){window.toast('That file is too large');fi.value='';return}const rd=new FileReader();rd.onload=()=>pmImportText(String(rd.result));rd.readAsText(f);fi.value=''};
+    const im=el('button','wide','Import logins from a CSV file (Chrome, Edge, Bitwarden)');im.onclick=()=>fi.click();list.append(im,fi);
+    list.appendChild(el('div','note','Browsers export passwords as an unencrypted file. Import it, then delete that file.'));
+    const o=el('input','pwin');o.type='password';o.placeholder='Current master password';o.autocomplete='off';
+    const n=el('input','pwin');n.type='password';n.placeholder='New master password (10+)';n.autocomplete='new-password';n.style.marginTop='4px';
+    const ch=el('button','wide','Change master password');ch.onclick=()=>{if(o.value&&n.value){post({cmd:'pm-change',old:o.value,new:n.value});o.value='';n.value=''}};
+    list.append(o,n,ch);
+    const d=el('input','pwin');d.type='password';d.placeholder='Master password to delete the vault';d.autocomplete='off';d.style.marginTop='8px';
+    list.appendChild(d);
+    list.appendChild(confirmBtn('Delete the whole vault','Click again: this permanently deletes every saved login',()=>{if(d.value){post({cmd:'pm-delete-vault',pw:d.value});d.value=''}else window.toast('Type your master password first')}));
+  }
 }
 function renderDecks(list){
   const hd=el('div','hd');hd.appendChild(el('span',null,'Decks'));
@@ -336,7 +464,7 @@ applyColors(window.__C);
 function render(){
   applyColors(S.settings&&S.settings.colors);
   if(S.rename){renaming=S.rename;S.rename=0}
-  if((panel==='settings'||panel==='note'||panel==='site'||(panel==='tabs'&&renaming))&&$('list').contains(document.activeElement))return;
+  if((panel==='settings'||panel==='note'||panel==='site'||(panel==='pm'&&!(S.pm&&S.pm.unlocked))||(panel==='tabs'&&renaming))&&$('list').contains(document.activeElement))return;
   document.body.classList.toggle('folded',S.sw===0);
   if(S.settings&&S.settings.theme)document.documentElement.dataset.theme=S.settings.theme;
   if(!S.editor)$('editor').style.display='none';
@@ -361,6 +489,54 @@ function render(){
     const later=el('button',null,'Later');later.onclick=()=>{dismissedUpdate=S.update.ready;render()};
     bt.append(go,later);ub.appendChild(bt);
   }else ub.style.display='none';
+  // split view: pane tabs and bar
+  const sp=S.split;
+  [['p1',sp&&sp.xl,sp&&sp.left],['p2',sp&&sp.xr,sp&&sp.right]].forEach(([id,x,tid])=>{
+    const e=$(id);
+    if(!sp){e.style.display='none';return}
+    e.style.display='block';e.style.left=x+'px';e.style.width=sp.w+'px';
+    e.style.background=tid===S.active?'var(--accent)':'var(--line)';e.onclick=()=>post({cmd:'select',id:tid});
+  });
+  $('splitbtn').classList.toggle('on',!!sp);
+  const sb=$('splitbar');
+  if(sp){
+    sb.replaceChildren();sb.style.display='block';sb.appendChild(el('div',null,'Split view: two pages side by side. Click a page to work in it.'));
+    const bt=el('div','btns');const sw=el('button',null,'Swap sides');sw.onclick=()=>post({cmd:'split-swap'});
+    const ex=el('button',null,'Exit split');ex.onclick=()=>post({cmd:'split-exit'});bt.append(sw,ex);sb.appendChild(bt);
+  }else sb.style.display='none';
+  // password manager banners (rebuilt only when their content changes, so typing isn't wiped)
+  const pmS=S.pm||{};
+  const fsig=JSON.stringify([pmS.field,pmS.unlocked,pmS.exists,pmS.matches,!!pmS.save]);
+  if(fsig!==pmFillSig){
+    pmFillSig=fsig;const pf=$('pmfill');pf.replaceChildren();pf.style.display='none';
+    if(pmS.field&&!pmS.save){
+      if(pmS.unlocked&&pmS.matches&&pmS.matches.length){
+        pf.style.display='block';pf.appendChild(el('div',null,'Saved login for this site'));
+        const bt=el('div','btns');pmS.matches.forEach(m=>{const b=el('button',null,'Fill '+(m.user||'login'));b.onclick=()=>post({cmd:'pm-fill',id:m.id});bt.appendChild(b)});pf.appendChild(bt);
+      }else if(pmS.exists&&!pmS.unlocked){
+        pf.style.display='block';pf.appendChild(el('div',null,'Password manager is locked'));
+        const bt=el('div','btns');const b=el('button',null,'Unlock');b.onclick=()=>{panel='pm';render()};bt.appendChild(b);pf.appendChild(bt);
+      }
+    }
+  }
+  const ssig=JSON.stringify(pmS.save||null);
+  if(ssig!==pmSaveSig){
+    pmSaveSig=ssig;const ps=$('pmsave');ps.replaceChildren();ps.style.display='none';
+    if(pmS.save){
+      const sv=pmS.save;ps.style.display='block';
+      const m=el('div');m.append(document.createTextNode((sv.update?'Update the saved password for ':'Save this password for '))),m.append(el('b',null,sv.host));
+      if(sv.user)m.append(document.createTextNode(' ('+sv.user+')'));m.append(document.createTextNode('?'));ps.appendChild(m);
+      let pwi=null;
+      if(sv.locked){pwi=el('input');pwi.type='password';pwi.placeholder='master password to unlock';pwi.autocomplete='off';ps.appendChild(pwi)}
+      const bt=el('div','btns');
+      const go=el('button',null,sv.update?'Update':'Save');const doSave=()=>post({cmd:'pm-save',pw:pwi?pwi.value:''});go.onclick=doSave;
+      if(pwi)pwi.onkeydown=e=>{if(e.key==='Enter')doSave()};
+      const no=el('button',null,'Not now');no.onclick=()=>post({cmd:'pm-dismiss'});
+      const nv=el('button',null,'Never here');nv.onclick=()=>post({cmd:'pm-never'});
+      bt.append(go,no,nv);ps.appendChild(bt);
+    }
+  }
+  $('pmsearch').style.display=(panel==='pm'&&pmS.unlocked)?'block':'none';
   const ask=$('ask');
   if(S.ask){
     ask.replaceChildren();ask.style.display='block';
@@ -388,7 +564,7 @@ function render(){
       pins.appendChild(p);
     }
     const mkRow=(t,indent)=>{
-      const r=el('div','row'+(t.id===S.active?' act':'')+(t.sleeping?' sleep':'')+(t.private?' priv':''));
+      const r=el('div','row'+(t.id===S.active?' act':'')+(t.sleeping?' sleep':'')+(t.private?' priv':'')+((S.split&&(t.id===S.split.left||t.id===S.split.right))?' insplit':''));
       if(indent)r.style.marginLeft='14px';
       r.appendChild(badge(t));r.appendChild(el('span','t',t.title||pretty(t.url)||'New tab'));
       const pb=el('button','b','◦');pb.title='Pin';pb.onclick=e=>{e.stopPropagation();post({cmd:'pin',id:t.id})};
@@ -411,6 +587,8 @@ function render(){
     renderScripts(list);
   }else if(panel==='decks'){
     renderDecks(list);
+  }else if(panel==='pm'){
+    renderPm(list);
   }else if(panel==='site'){
     renderSite(list);
   }else if(panel==='note'){
@@ -521,6 +699,11 @@ function renderSettings(list){
   opt('Block ads and trackers','Off by default. Blocks known ad and tracker servers before they load; reloads this tab when changed.','adblock',st.adblock);
   opt('Allow risky downloads','Lets .exe, .msi, .bat, .ps1 and similar save without being blocked.','risky',st.allow_risky_downloads);
   opt('Force dark mode on websites','Inverts light pages everywhere. Change one site with the ◐ button next to the address bar. Can slow very heavy pages.','force_dark',st.force_dark);
+  opt('Offer to save passwords when I sign in','Only if you have created a vault. Asks first (Save, Not now, Never here).','pm_offer',st.pm_offer);
+  opt('Save new logins automatically','Skips the question for a brand-new login when the vault is unlocked. Changed passwords are still asked about. Off by default.','pm_auto',st.pm_auto);
+  list.appendChild(el('div','sec','Lock the password vault after'));
+  const al=el('select');[[1,'1 minute'],[5,'5 minutes'],[10,'10 minutes'],[30,'30 minutes'],[60,'1 hour']].forEach(([m,n])=>{const o=el('option',null,n);o.value=m;al.appendChild(o)});
+  al.value=String(st.vault_autolock||10);al.onchange=()=>post({cmd:'set',key:'vault_autolock',value:Number(al.value)});list.appendChild(al);
   opt('Show my site notes when I visit','Pops a reminder in the sidebar when a site has a note.','notes_banner',st.notes_banner);
   opt('Memory saver mode (restart needed)','Squeezes the web engine harder. Caps the JS heap near 256 MB, which can slow or break heavy sites.','low_memory',st.low_memory);
   list.appendChild(el('div','sec','Search engine'));
@@ -609,6 +792,8 @@ $('rel').onclick=()=>post({cmd:'reload'});$('star').onclick=()=>post({cmd:'bookm
 $('fold').onclick=()=>post({cmd:'fold'});$('new').onclick=()=>post({cmd:'new'});
 $('priv').onclick=()=>post({cmd:'private'});
 $('hist').onclick=()=>{panel=panel==='history'?'tabs':'history';filter='';render()};
+$('splitbtn').onclick=()=>post({cmd:'split-toggle'});
+$('pmbtn').onclick=()=>{panel=panel==='pm'?'tabs':'pm';render();if(panel==='pm')pmOpened()};
 $('sitebtn').onclick=()=>post({cmd:'site-get'});
 $('notebtn').onclick=()=>post({cmd:'note-get',host:''});
 $('decks').onclick=()=>{panel=panel==='decks'?'tabs':'decks';render();if(panel==='decks')post({cmd:'decks-list'})};
@@ -618,7 +803,7 @@ $('set').onclick=()=>{panel=panel==='settings'?'tabs':'settings';render()};
 $('bms').onclick=()=>{panel=panel==='bookmarks'?'tabs':'bookmarks';filter='';render()};
 window.__s=s=>{Object.assign(S,s);render()};
 window.focusAddr=()=>{addr.focus();addr.select()};
-window.showPanel=p=>{panel=panel===p?'tabs':p;filter='';render();if(p==='scripts'&&panel==='scripts')post({cmd:'script-list'})};
+window.showPanel=p=>{panel=panel===p?'tabs':p;filter='';render();if(p==='pm'&&panel==='pm')pmOpened();if(p==='scripts'&&panel==='scripts')post({cmd:'script-list'})};
 let tt;window.toast=m=>{const t=$('toast');t.textContent=m;t.classList.add('on');clearTimeout(tt);tt=setTimeout(()=>t.classList.remove('on'),2200)};
 post({cmd:'ready'});
 </script></body></html>

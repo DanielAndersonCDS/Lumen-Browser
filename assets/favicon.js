@@ -1,26 +1,22 @@
 (()=>{
-  if(window.top!==window)return;
-  const N='__NONCE__',J=JSON.stringify.bind(JSON);
-  let P=window.ipc&&window.ipc.postMessage.bind(window.ipc),last='';
-  const pick=()=>{
-    let best='',bs=1e9;
-    for(const l of document.querySelectorAll('link[rel~="icon"],link[rel="shortcut icon"],link[rel="apple-touch-icon"]')){
-      const h=l.href;if(!h)continue;
+  if(window.__lumenIcon||window.top!==window)return;window.__lumenIcon=1;
+  const N='__NONCE__';
+  const P=(()=>{const w=window,c=w.chrome&&w.chrome.webview;if(c&&c.postMessage)return c.postMessage.bind(c);const k=w.webkit&&w.webkit.messageHandlers&&w.webkit.messageHandlers.ipc;if(k)return k.postMessage.bind(k);return w.ipc&&w.ipc.postMessage.bind(w.ipc)})();
+  const J=JSON.stringify.bind(JSON);
+  const send=u=>{try{P&&P(J({cmd:'icon',u:u,n:N}))}catch(e){}};
+  let last='';
+  const find=()=>{
+    let best=null,bs=-Infinity;
+    for(const l of document.querySelectorAll('link[rel~="icon" i]')){
+      if(!l.href)continue;
       const m=/(\d+)x\d+/.exec((l.sizes&&l.sizes.value)||'');
-      const score=m?Math.abs(+m[1]-32):(/apple/.test(l.rel)?60:50);
-      if(score<bs){bs=score;best=h}
+      let s=m?+m[1]:16;                       // prefer the size nearest 32, never a huge one
+      s=-Math.abs(s-32)-(s>64?1000:0);
+      if(s>bs){bs=s;best=l.href}
     }
-    return best||(/^https?:$/.test(location.protocol)?location.origin+'/favicon.ico':'');
+    return best||(location.origin+'/favicon.ico');
   };
-  const send=()=>{
-    const u=pick();
-    if(!u||u===last)return;
-    last=u;
-    try{P=P||(window.ipc&&window.ipc.postMessage.bind(window.ipc));P&&P(J({cmd:'icon',url:u,n:N}))}catch(e){}
-  };
-  addEventListener('DOMContentLoaded',()=>{
-    send();
-    if(document.head)new MutationObserver(send).observe(document.head,{childList:true,subtree:true,attributes:true,attributeFilter:['href','rel']});
-  });
-  addEventListener('load',send);
+  const go=()=>{const u=find();if(u&&u!==last&&/^https:/i.test(u)){last=u;send(u)}};
+  const start=()=>{setTimeout(go,700);setTimeout(go,3500)};
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',start,{once:true});else start();
 })();
