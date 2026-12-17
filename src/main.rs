@@ -167,6 +167,8 @@ fn bg_color() -> (u8, u8, u8, u8) {
 }
 
 const SIDEBAR_W: f64 = 240.0;
+// Height of the horizontal browser chrome (tab strip + toolbar) when the "top" layout is used.
+const TOPBAR_H: f64 = 76.0;
 
 enum Ev {
     Ui(Value),
@@ -258,6 +260,7 @@ struct App {
     pm_lock_secs: u64,
     pm_autolock: u64,
     pm_auto: bool,
+    pm_autofill: bool,
     pick_token: String,
     icons: HashMap<String, String>,
     icon_order: Vec<String>,
@@ -271,6 +274,12 @@ struct App {
     update_status: String,
     update_ready: Option<String>,
     auto_update: bool,
+    // "sidebar" (default) or "top": where the browser chrome lives.
+    layout_mode: String,
+    // Height the UI asked for in top mode (toolbar, banners and toast).
+    top_h: f64,
+    // The UI page is showing a full-window page (settings, panels) over the web content.
+    overlay: bool,
     quit: bool,
 }
 
@@ -536,9 +545,17 @@ impl App {
         (s.width, s.height)
     }
 
+    fn top_mode(&self) -> bool {
+        self.layout_mode == "top"
+    }
+
     fn content_rect(&self) -> Rect {
         let (w, h) = self.size();
-        rect(self.sw, 0.0, w - self.sw, h)
+        if self.top_mode() {
+            rect(0.0, self.top_h, w, h - self.top_h)
+        } else {
+            rect(self.sw, 0.0, w - self.sw, h)
+        }
     }
 
     fn split_other(&self, id: u64) -> Option<u64> {
@@ -553,13 +570,24 @@ impl App {
     fn split_geo(&self) -> Option<(f64, f64, f64, f64)> {
         self.split?;
         let (w, _) = self.size();
-        let pw = ((w - self.sw - SPLIT_GAP) / 2.0).max(1.0);
-        Some((self.sw, self.sw + pw + SPLIT_GAP, pw, SPLIT_TOP))
+        let (x0, top) = if self.top_mode() { (0.0, self.top_h) } else { (self.sw, SPLIT_TOP) };
+        let pw = ((w - x0 - SPLIT_GAP) / 2.0).max(1.0);
+        Some((x0, x0 + pw + SPLIT_GAP, pw, top))
     }
 
     fn layout(&self) {
         let (w, h) = self.size();
-        if let (Some((l, r)), Some((xl, xr, pw, top)), false) = (self.split, self.split_geo(), self.editor) {
+        // The editor and full-window UI pages own the whole window; web content hides.
+        if self.editor || self.overlay {
+            let _ = self.ui.set_bounds(rect(0.0, 0.0, w, h));
+            for t in &self.tabs {
+                if let Some(v) = &t.wv {
+                    let _ = v.set_visible(false);
+                }
+            }
+            return;
+        }
+        if let (Some((l, r)), Some((xl, xr, pw, top))) = (self.split, self.split_geo()) {
             let _ = self.ui.set_bounds(rect(0.0, 0.0, w, h));
             for (id, x) in [(l, xl), (r, xr)] {
                 if let Some(v) = self.tabs.iter().find(|t| t.id == id).and_then(|t| t.wv.as_ref()) {
@@ -569,9 +597,11 @@ impl App {
             }
             return;
         }
-        let page = self.tabs.iter().find(|t| t.id == self.active).map(|t| t.wv.is_some()).unwrap_or(false) && !self.editor;
+        let page = self.tabs.iter().find(|t| t.id == self.active).map(|t| t.wv.is_some()).unwrap_or(false);
         let ui_rect = if !page {
             rect(0.0, 0.0, w, h)
+        } else if self.top_mode() {
+            rect(0.0, 0.0, w, self.top_h)
         } else if self.sw > 0.0 {
             rect(0.0, 0.0, self.sw, h)
         } else {
@@ -581,14 +611,7 @@ impl App {
         if let Some(t) = self.tabs.iter().find(|t| t.id == self.active) {
             if let Some(v) = &t.wv {
                 let _ = v.set_bounds(self.content_rect());
-                let _ = v.set_visible(!self.editor);
-            }
-        }
-        if self.editor {
-            if let Some(o) = self.split_other(self.active) {
-                if let Some(v) = self.tabs.iter().find(|t| t.id == o).and_then(|t| t.wv.as_ref()) {
-                    let _ = v.set_visible(false);
-                }
+                let _ = v.set_visible(true);
             }
         }
     }
@@ -864,7 +887,7 @@ impl App {
     }
 
     fn focus_address(&mut self) {
-        if self.sw == 0.0 {
+        if !self.top_mode() && self.sw == 0.0 {
             self.sw = SIDEBAR_W;
             self.layout();
             self.push();
@@ -886,6 +909,11 @@ impl App {
         self.active = id;
         self.picking = None;
         self.editor = false;
+        // Switching tabs leaves any full-window UI page (settings, panel) first.
+        if self.overlay {
+            self.overlay = false;
+            self.eval_ui("window.closeOverlayUI&&closeOverlayUI()");
+        }
         self.ensure(id);
         let other = self.split_other(id);
         if let Some(o) = other {
@@ -1654,6 +1682,10 @@ impl App {
     }
 
     fn pm_fill(&mut self, id: u64) {
+        self.pm_fill_do(id, false)
+    }
+
+    fn pm_fill_do(&mut self, id: u64, quiet: bool) {
         if !self.pm_need() {
             return;
         }
@@ -1675,6 +1707,10 @@ impl App {
         let js = zeroize::Zeroizing::new(FILL_JS.replace("__U__", &json!(e.user).to_string()).replace("__P__", &json!(e.pass.as_str()).to_string()));
         self.pm_last = Instant::now();
         if let Some(view) = self.active_view() {
+            if quiet {
+                let _ = view.evaluate_script(&js);
+                return;
+            }
             let p = self.proxy.clone();
             let _ = view.evaluate_script_with_callback(&js, move |r| {
                 let msg = if r.contains("\"p\":true") {
@@ -1686,6 +1722,49 @@ impl App {
                 };
                 let _ = p.send_event(Ev::Toast(msg.into()));
             });
+        }
+    }
+
+    /// The in-page autofill list: hands the usernames saved for this exact site to the page's
+    /// closed popup. The passwords never leave the vault until the user picks a login.
+    fn pm_autofill(&mut self) {
+        if self.vault.is_none() || !self.pm_normal_tab() {
+            return;
+        }
+        if !self.active_url().to_ascii_lowercase().starts_with("https://") {
+            return;
+        }
+        let host = self.pm_host();
+        if host.is_empty() {
+            return;
+        }
+        let entries: Vec<Value> = self
+            .vault
+            .as_ref()
+            .map(|v| v.for_host(&host).into_iter().take(6).map(|e| json!({"id": e.id, "user": e.user})).collect())
+            .unwrap_or_default();
+        if entries.is_empty() {
+            return;
+        }
+        self.pm_last = Instant::now();
+        if let Some(view) = self.active_view() {
+            let data = json!({"host": host, "entries": entries});
+            let _ = view.evaluate_script(&format!("window.__lumenAutofillShow&&__lumenAutofillShow({data})"));
+        }
+    }
+
+    /// Opt-in: fill the first saved login when a login page opens (never in private tabs or on http).
+    fn pm_autofill_auto(&mut self) {
+        if !self.pm_autofill || self.vault.is_none() || !self.pm_normal_tab() {
+            return;
+        }
+        if !self.active_url().to_ascii_lowercase().starts_with("https://") {
+            return;
+        }
+        let host = self.pm_host();
+        let id = self.vault.as_ref().and_then(|v| v.for_host(&host).first().map(|e| e.id));
+        if let Some(id) = id {
+            self.pm_fill_do(id, true);
         }
     }
 
@@ -1858,7 +1937,7 @@ impl App {
     }
 
     fn settings_json(&self) -> Value {
-        json!({"search": self.search, "sleep_minutes": self.sleep_min, "adblock": self.adblock.is_some(), "allow_risky_downloads": self.allow_risky, "theme": theme_name(), "low_memory": LOW_MEM.load(Ordering::Relaxed), "scripts_enabled": self.scripts_on, "script_prompt": self.script_prompt, "colors": self.colors, "notes_banner": self.notes_banner, "force_dark": self.force_dark, "auto_update": self.auto_update, "update_repo": self.update_repo, "pm_offer": self.pm_offer, "pm_never": self.pm_never, "pm_auto": self.pm_auto, "vault_autolock": self.pm_autolock})
+        json!({"search": self.search, "sleep_minutes": self.sleep_min, "adblock": self.adblock.is_some(), "allow_risky_downloads": self.allow_risky, "theme": theme_name(), "layout": self.layout_mode, "low_memory": LOW_MEM.load(Ordering::Relaxed), "scripts_enabled": self.scripts_on, "script_prompt": self.script_prompt, "colors": self.colors, "notes_banner": self.notes_banner, "force_dark": self.force_dark, "auto_update": self.auto_update, "update_repo": self.update_repo, "pm_offer": self.pm_offer, "pm_never": self.pm_never, "pm_auto": self.pm_auto, "pm_autofill": self.pm_autofill, "vault_autolock": self.pm_autolock})
     }
 
     fn save_settings(&self) {
@@ -1924,6 +2003,11 @@ impl App {
                     self.pm_auto = b;
                 }
             }
+            "pm_autofill" => {
+                if let Some(b) = val.and_then(|x| x.as_bool()) {
+                    self.pm_autofill = b;
+                }
+            }
             "pm_offer" => {
                 if let Some(b) = val.and_then(|x| x.as_bool()) {
                     self.pm_offer = b;
@@ -1955,6 +2039,15 @@ impl App {
             "theme" => {
                 if let Some(t) = val.and_then(|x| x.as_str()) {
                     self.apply_theme(t);
+                }
+            }
+            "layout" => {
+                if let Some(l) = val.and_then(|x| x.as_str()) {
+                    if l == "sidebar" || l == "top" {
+                        self.layout_mode = l.to_string();
+                        self.sw = SIDEBAR_W;
+                        self.layout();
+                    }
                 }
             }
             "low_memory" => {
@@ -2073,7 +2166,7 @@ impl App {
     }
 
     fn panel(&mut self, name: &str) {
-        if self.sw == 0.0 {
+        if !self.top_mode() && self.sw == 0.0 {
             self.sw = SIDEBAR_W;
             self.layout();
             self.push();
@@ -2128,9 +2221,11 @@ impl App {
                 }
             }
             "fold" => {
-                self.sw = if self.sw == 0.0 { SIDEBAR_W } else { 0.0 };
-                self.layout();
-                self.push();
+                if !self.top_mode() {
+                    self.sw = if self.sw == 0.0 { SIDEBAR_W } else { 0.0 };
+                    self.layout();
+                    self.push();
+                }
             }
             "reader" => {
                 if let Some(v) = self.active_view() {
@@ -2181,6 +2276,22 @@ impl App {
             "pm-captured" if nonce_ok => {
                 let g = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
                 self.pm_capture(id, g("user"), g("pass"));
+                return;
+            }
+            "pm-autofill" if nonce_ok && id == self.active => {
+                self.pm_autofill();
+                return;
+            }
+            "pm-autofill-auto" if nonce_ok && id == self.active => {
+                self.pm_autofill_auto();
+                return;
+            }
+            "pm-autofill-pick" if nonce_ok && id == self.active => {
+                self.pm_fill(v.get("id").and_then(|x| x.as_u64()).unwrap_or(0));
+                return;
+            }
+            "pm-autofill-manage" if nonce_ok && id == self.active => {
+                self.panel("pm");
                 return;
             }
             "focus" if nonce_ok => {
@@ -2289,6 +2400,30 @@ impl App {
                 self.push_hist();
             }
             "key" => self.key(&s("combo")),
+            "overlay" => {
+                let on = v.get("on").and_then(|x| x.as_bool()).unwrap_or(false);
+                if self.overlay != on {
+                    self.overlay = on;
+                    self.layout();
+                    if !on {
+                        if let Some(w) = self.active_view() {
+                            let _ = w.focus();
+                        }
+                    }
+                }
+            }
+            "ui-h" => {
+                if let Some(hh) = v.get("h").and_then(|x| x.as_f64()) {
+                    let (_, wh) = self.size();
+                    let hh = hh.max(TOPBAR_H).min((wh * 0.75).max(TOPBAR_H));
+                    if (self.top_h - hh).abs() > 0.5 {
+                        self.top_h = hh;
+                        if self.top_mode() && !self.overlay {
+                            self.layout();
+                        }
+                    }
+                }
+            }
             "set" => self.set_option(&s("key"), v.get("value")),
             "unlock" => self.unlock(&s("pw")),
             "lock" => {
@@ -2543,6 +2678,7 @@ fn main() {
     let allow_risky = settings.get("allow_risky_downloads").and_then(|v| v.as_bool()).unwrap_or(false);
     let scripts_on = settings.get("scripts_enabled").and_then(|v| v.as_bool()).unwrap_or(false);
     let script_prompt = settings.get("script_prompt").and_then(|v| v.as_bool()).unwrap_or(true);
+    let layout_mode = settings.get("layout").and_then(|v| v.as_str()).filter(|l| *l == "top" || *l == "sidebar").unwrap_or("sidebar").to_string();
     LOW_MEM.store(settings.get("low_memory").and_then(|v| v.as_bool()).unwrap_or(false), Ordering::Relaxed);
     THEME.store(theme_id(settings.get("theme").and_then(|v| v.as_str()).unwrap_or("light")), Ordering::Relaxed);
 
@@ -2559,10 +2695,11 @@ fn main() {
     let mut ctx = WebContext::new(Some(store::dir().join("WebView2")));
     let size = window.inner_size().to_logical::<f64>(window.scale_factor());
     let p_ipc = proxy.clone();
+    let ui_layout = serde_json::json!(layout_mode).to_string();
     let ui = builder(&mut ctx)
-        .with_custom_protocol("lumen".into(), |_id, req| {
+        .with_custom_protocol("lumen".into(), move |_id, req| {
             let (body, mime): (Cow<'static, [u8]>, &str) = match req.uri().path() {
-                "/ui.html" => (Cow::Owned(UI_HTML.replace("__THEME__", theme_name()).replace("__COLORS__", &COLORS.lock().map(|c| if c.is_empty() { "null".to_string() } else { c.clone() }).unwrap_or_else(|_| "null".into())).into_bytes()), "text/html; charset=utf-8"),
+                "/ui.html" => (Cow::Owned(UI_HTML.replace("__THEME__", theme_name()).replace("__LAYOUT__", &ui_layout).replace("__COLORS__", &COLORS.lock().map(|c| if c.is_empty() { "null".to_string() } else { c.clone() }).unwrap_or_else(|_| "null".into())).into_bytes()), "text/html; charset=utf-8"),
                 "/f/JetBrainsMono-Regular.woff2" => (Cow::Borrowed(F_REG), "font/woff2"),
                 "/f/JetBrainsMono-Medium.woff2" => (Cow::Borrowed(F_MED), "font/woff2"),
                 "/f/JetBrainsMono-Bold.woff2" => (Cow::Borrowed(F_BOLD), "font/woff2"),
@@ -2659,6 +2796,7 @@ fn main() {
         pm_lock_secs: 0,
         pm_autolock: settings.get("vault_autolock").and_then(|v| v.as_u64()).filter(|m| [1, 5, 10, 30, 60].contains(m)).unwrap_or(10),
         pm_auto: settings.get("pm_auto").and_then(|v| v.as_bool()).unwrap_or(false),
+        pm_autofill: settings.get("pm_autofill").and_then(|v| v.as_bool()).unwrap_or(false),
         pick_token: String::new(),
         icons: store::load("icons.json").as_object().map(|o| o.iter().filter_map(|(k, v)| v.as_str().filter(|u| u.starts_with("data:image/")).map(|u| (k.clone(), u.to_string()))).collect()).unwrap_or_default(),
         icon_order: Vec::new(),
@@ -2672,6 +2810,9 @@ fn main() {
         update_status: String::new(),
         update_ready: None,
         auto_update,
+        layout_mode,
+        top_h: TOPBAR_H,
+        overlay: false,
         quit: false,
     };
 

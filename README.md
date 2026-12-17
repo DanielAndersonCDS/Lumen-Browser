@@ -1,6 +1,6 @@
 # Lumen
 
-A very light, single-window browser for Windows 11 (icon: neon orbit "L"). Light by default, with a dark theme. Rust + WebView2 (the Edge engine already on Windows 11). One small .exe, no bundled Chromium. Light theme only. JetBrains Mono is embedded in the exe and used for all browser UI.
+A very light, single-window browser for Windows 11 (icon: neon orbit "L"). Light and dark themes (or follow Windows). Rust + WebView2 (the Edge engine already on Windows 11). One small .exe, no bundled Chromium. The browser chrome can be a left sidebar (default) or a classic top tab bar like Chrome, Firefox and Edge. The UI uses a restrained, Apple-inspired design with the system sans-serif font; JetBrains Mono is embedded in the exe for addresses, code and technical text.
 
 ## Build (Windows 11)
 
@@ -50,9 +50,20 @@ Right-click a pinned tab to unpin it. Middle-click closes a tab.
 
 `settings.json` (all of these are also in the Settings panel; search URL with `%s`, default Google; Bing is `https://www.bing.com/search?q=%s`, Yahoo is `https://search.yahoo.com/search?p=%s`. Also `sleep_minutes` (0 = never), `adblock` (off by default), `allow_risky_downloads`), `session.json`, `history.json`, `bookmarks.json`, `hidden.json`, and `WebView2\` (cookies and site data). Private tabs write nothing.
 
-## Colors (Settings > Colors)
+## Layout: sidebar or top tab bar
 
-For people who don't want to touch files: pick a preset (Paper, Ocean, Forest, Rose, Graphite, Neon) or set four colors yourself with the color pickers: accent, background, sidebar, text. Everything else (borders, hover, muted text) is worked out from those. Changes show live. Lumen refuses color combinations that are hard to read (so you can't lock yourself out of the UI), and **Reset colors** goes back to the default. Websites keep their own colors; use Theme for the light/dark preference sites see. The choice is saved in `settings.json` under `colors` (delete that line to reset by hand).
+Settings > Appearance > **Toolbar style** switches between:
+
+- **Sidebar** (default): tabs, the address field and all tools on the left.
+- **Top bar**: a horizontal tab strip and toolbar at the top, like most browsers. Buttons and panels move into the top strip and full-window pages; the sidebar is gone.
+
+The choice is saved in `settings.json` under `layout`. Ctrl+B folds the sidebar only in sidebar mode.
+
+## Colors (Settings > Advanced > Custom colors)
+
+Settings > Appearance has only **Light**, **Dark** and **Follow Windows**; Lumen is designed as a monochrome interface and doesn't need more. If you want more:
+
+For people who don't want to touch files: pick a preset (Paper, Ocean, Forest, Rose, Graphite, Neon) or set four colors yourself with the color pickers: accent, background, sidebar, text. Everything else (borders, hover, muted text) is worked out from those. Changes show live. Lumen refuses color combinations that are hard to read (so you can't lock yourself out of the UI), and **Reset colors** goes back to the default. Websites keep their own colors; use Appearance > Theme for the light/dark preference sites see. The choice is saved in `settings.json` under `colors` (delete that line to reset by hand).
 
 ## Passwords (built-in password manager)
 
@@ -61,7 +72,7 @@ The **Passwords** button opens your vault. First time: choose a master password 
 - **Storage:** one encrypted file, `%LOCALAPPDATA%\Lumen\vault.json` (plus `vault.json.bak`, the previous version). Argon2id (64 MiB, 3 passes) turns the master password into a key; XChaCha20-Poly1305 encrypts everything, including site names and usernames. The key settings are bound into the authentication tag, so any change to the file or its settings makes it refuse to open (tested). Back it up by copying the file.
 - **Locking:** locks itself after 1, 5, 10 (default), 30 or 60 idle minutes (Settings), on **Lock**, and when Lumen closes. After 3 wrong master passwords it refuses attempts for 5 seconds, doubling up to 5 minutes. Unlocked logins live in memory only, in buffers that are wiped.
 - **Saving after you sign up or sign in:** when you submit a login form on an https page (normal tab), Lumen asks *Save / Not now / Never here*. In Settings you can switch on **Save new logins automatically**: then a brand-new login is added silently (with a small notice) while the vault is unlocked. A *changed* password is always asked about, and nothing is ever saved on private tabs or http pages. If the vault is locked, the prompt lets you type the master password right there.
-- **Filling:** only when you press **Fill** (or Ctrl+Shift+L), only on an https page in a normal tab, and only when the page's address equals the saved site (a leading `www.` is ignored; no subdomain guessing). It never presses the sign-in button. When a login page is detected the sidebar offers the matching logins.
+- **Filling:** click a login field and pick from the saved-login list that appears, or press **Fill** / Ctrl+Shift+L. Only on an https page in a normal tab, and only when the page's address equals the saved site (a leading `www.` is ignored; no subdomain guessing). It never presses the sign-in button. The list is Lumen's own popup in a closed shadow root, so page scripts cannot read your saved logins; a password is written into the page only after you pick it (then the page can read it, as with every password manager). **Fill saved logins automatically** in Settings fills the first login as a page opens (off by default). When a login page is detected the sidebar also offers the matching logins.
 - **Managing:** search, add, edit, delete, show, copy username or password (the clipboard is cleared after 20 seconds), generate a random password (choose length and character types), import a CSV from Chrome, Edge or Bitwarden, change the master password, delete the vault.
 
 Honest limits: this is a simple local vault, not a full password service. No sync between PCs, no phone app, no breach alerts, no recovery. A page's own scripts can see a password once it is filled in (true of every password manager), which is why filling is manual and exact-host. Malware running as you can read memory or log keystrokes while the vault is unlocked. For your most valuable accounts, a dedicated manager such as Bitwarden or KeePassXC with two-factor sign-in is still the safer choice.
@@ -98,7 +109,7 @@ The **✎** button next to the address bar opens a note for the site you're on (
 
 ## Sharing a color theme
 
-Settings > Colors > **Export theme to a file** writes `Lumen theme - <name>.json` to your Downloads folder. Send it to anyone; they use **Import theme from a file**. A theme file only contains four colors and the light/dark setting, it is checked for readability on import, and it can't run anything.
+Settings > Advanced > **Export theme to a file** writes `Lumen theme - <name>.json` to your Downloads folder. Send it to anyone; they use **Import theme from a file**. A theme file only contains four colors and the light/dark setting, it is checked for readability on import, and it can't run anything.
 
 ```
 { "lumen_theme": 1, "name": "My theme", "mode": "light",
@@ -107,7 +118,7 @@ Settings > Colors > **Export theme to a file** writes `Lumen theme - <name>.json
 
 ## Dark mode
 
-Settings > Theme: Light (default), Dark, or Follow Windows. It switches the sidebar and also tells web pages your preference, so sites with a dark style use it.
+Settings > Appearance: Light (default), Dark, or Follow Windows. It switches the browser chrome and also tells web pages your preference, so sites with a dark style use it.
 
 ## Memory saver mode (off by default)
 
@@ -132,7 +143,7 @@ Rules:
 
 ## Settings and clearing data (Ctrl+,)
 
-Theme, ad blocker on/off, memory saver, scripts, unlock password, search engine (Google, Bing, Yahoo), tab sleep time, risky downloads, and three clear buttons, each needing a second click to confirm:
+Settings opens as a full page with its own navigation (Appearance, General, Privacy & security, Passwords, Scripts, Updates, Advanced, About) and a search box, like other browsers. It holds the theme and layout, ad blocker on/off, memory saver, scripts, unlock password, search engine (Google, Bing, Yahoo), tab sleep time, risky downloads, custom colors (Advanced) and three clear buttons, each needing a second click to confirm:
 
 - **Clear cache, cookies and site data** (signs you out of sites)
 - **Clear history**
